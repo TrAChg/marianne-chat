@@ -46,3 +46,19 @@ async def test_health_models_and_personas(make_client) -> None:
             "documents",
         ]
         assert all(p["system_prompt"] for p in personas)
+
+
+@pytest.mark.asyncio
+async def test_security_headers_present_on_responses(make_client) -> None:
+    client, _ = await make_client()
+    expected_headers = {
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "x-frame-options": "DENY",
+        "permissions-policy": "camera=(), microphone=(), geolocation=()",
+    }
+    async with client:
+        for path in ("/api/health", "/api/models", "/api/does-not-exist"):
+            response = await client.get(path)
+            for header, expected_value in expected_headers.items():
+                assert response.headers.get(header) == expected_value
