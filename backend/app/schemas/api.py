@@ -45,6 +45,14 @@ class AttachmentResponse(BaseModel):
     created_at: datetime
 
 
+class AttachmentTextResponse(BaseModel):
+    id: str
+    filename: str
+    mime_type: str
+    extracted_text: str | None = None
+    available_on_disk: bool
+
+
 class MessageResponse(BaseModel):
     id: str
     conversation_id: str

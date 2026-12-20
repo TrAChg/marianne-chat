@@ -34,6 +34,14 @@ export interface AttachmentItem {
   created_at: string;
 }
 
+export interface AttachmentTextPayload {
+  id: string;
+  filename: string;
+  mime_type: string;
+  extracted_text: string | null;
+  available_on_disk: boolean;
+}
+
 export interface HealthStatus {
   status: string;
   service: string;

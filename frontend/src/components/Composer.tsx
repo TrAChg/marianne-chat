@@ -1,7 +1,7 @@
-import { ArrowUp, FileText, Image as ImageIcon, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Paperclip, Square } from "lucide-react";
 import { type DragEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { formatFileSize } from "../lib/dates";
 import type { AttachmentItem } from "../types/chat";
+import { AttachmentChip } from "./AttachmentChip";
 
 interface ComposerProps {
   attachments: AttachmentItem[];
@@ -12,6 +12,7 @@ interface ComposerProps {
   onStop: () => void;
   onUploadFiles: (files: FileList | File[]) => void;
   onRemoveAttachment: (id: string) => void;
+  onPreviewAttachment?: (attachment: AttachmentItem) => void;
 }
 
 export function Composer({
@@ -23,6 +24,7 @@ export function Composer({
   onStop,
   onUploadFiles,
   onRemoveAttachment,
+  onPreviewAttachment,
 }: ComposerProps) {
   const [text, setText] = useState("");
   const [isDragging, setIsDragging] = useState(false);
@@ -88,28 +90,13 @@ export function Composer({
           {attachments.length > 0 && (
             <div className="mb-2.5 flex flex-wrap gap-2" aria-label="Pièces jointes">
               {attachments.map((att) => (
-                <span
+                <AttachmentChip
                   key={att.id}
-                  className="inline-flex items-center gap-1.5 rounded-[2px] bg-[var(--mc-surface-strong)] pl-2.5 pr-1.5 py-1 text-xs text-[var(--mc-ink)]"
-                >
-                  {att.is_image ? (
-                    <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <FileText className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span className="max-w-[180px] truncate font-medium">{att.filename}</span>
-                  <span className="text-[var(--mc-ink-muted)]">
-                    {formatFileSize(att.size_bytes)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onRemoveAttachment(att.id)}
-                    aria-label={`Retirer ${att.filename}`}
-                    className="ml-0.5 inline-flex h-5 w-5 items-center justify-center rounded-[2px] text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-active)] hover:text-[var(--mc-ink-strong)] cursor-pointer"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
+                  attachment={att}
+                  variant="compact"
+                  onPreview={onPreviewAttachment}
+                  onRemove={onRemoveAttachment}
+                />
               ))}
             </div>
           )}

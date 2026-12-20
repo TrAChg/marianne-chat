@@ -64,7 +64,7 @@ Visitors can chat immediately with zero registration, while conversations remain
 
 1. The frontend generates a persistent anonymous client identifier stored in `localStorage` and sends it on every API request via the `X-Client-ID` header (validated against `^[a-zA-Z0-9_-]{8,64}$`).
 2. `resolve_client_id()` in `backend/app/core/session.py` mirrors a valid `X-Client-ID` into an `HttpOnly; SameSite=Lax` cookie (`marianne_client_id`). For raw API clients that send neither header nor cookie, the backend generates a UUIDv4 and persists it in the cookie.
-3. Every conversation, message, and attachment query is strictly scoped by `client_id`, preventing two visitors behind the same NAT or office Wi-Fi from accessing each other's history.
+3. Every conversation, message, and attachment query — including inline preview and text endpoints (`GET /api/files/{attachment_id}/content` and `/text`) — is strictly scoped by `client_id` (returning `404` on mismatch), preventing two visitors behind the same NAT or office Wi-Fi from accessing each other's history or files. Attachment responses also set `Vary: X-Client-ID, Cookie` (with `Cache-Control: private, max-age=3600` on `/content`) so browser private caches never serve cached attachment responses after session credentials change.
 
 ### Trusted-Proxy IP Rate Limiting
 
@@ -81,7 +81,7 @@ To protect free-tier Google AI Studio quotas without requiring accounts:
   - `Referrer-Policy: strict-origin-when-cross-origin`
   - `X-Frame-Options: DENY`
   - `Permissions-Policy: camera=(), microphone=(), geolocation=()`
-- **Upload Validation**: Attachments are size-capped (`MAX_UPLOAD_MB`, default `10 MB`) and validated by file magic bytes (`PNG`, `JPEG`, `WEBP`, `PDF`, UTF-8 text) before storage.
+- **Upload Validation & Safe Serving**: Attachments are size-capped (`MAX_UPLOAD_MB`, default `10 MB`) and validated by file magic bytes (`PNG`, `JPEG`, `WEBP`, `PDF`, UTF-8 text) before storage. Inline previews served via `GET /api/files/{attachment_id}/content` re-check the allowlisted MIME type (`415` otherwise) and set sanitized `Content-Disposition: inline` plus `X-Content-Type-Options: nosniff`, while `GET /api/files/{attachment_id}/text` provides extracted-text fallback if ephemeral disk storage expires.
 - **Non-Root Container Runtime**: `backend/Dockerfile` runs Uvicorn as an unprivileged `appuser` (UID `1000`) and includes a built-in container `HEALTHCHECK` against `/api/health`.
 
 ---

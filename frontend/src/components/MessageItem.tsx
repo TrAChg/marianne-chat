@@ -1,7 +1,7 @@
-import { Check, Copy, FileText, Image as ImageIcon, Pencil, RotateCcw, X } from "lucide-react";
+import { Check, Copy, Pencil, RotateCcw, X } from "lucide-react";
 import { useState } from "react";
-import { formatFileSize } from "../lib/dates";
 import type { AttachmentItem, ChatMessage } from "../types/chat";
+import { AttachmentChip } from "./AttachmentChip";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
 interface MessageItemProps {
@@ -9,6 +9,7 @@ interface MessageItemProps {
   isStreamingGlobal: boolean;
   onEditUserMessage: (messageId: string, newContent: string, attachments: AttachmentItem[]) => void;
   onRegenerateAssistant: (messageId: string) => void;
+  onPreviewAttachment?: (attachment: AttachmentItem) => void;
 }
 
 export function MessageItem({
@@ -16,6 +17,7 @@ export function MessageItem({
   isStreamingGlobal,
   onEditUserMessage,
   onRegenerateAssistant,
+  onPreviewAttachment,
 }: MessageItemProps) {
   const [copied, setCopied] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -74,22 +76,14 @@ export function MessageItem({
           </div>
 
           {message.attachments.length > 0 && (
-            <div className="mb-3 flex flex-wrap gap-2">
+            <div className="mb-3 flex flex-wrap items-start gap-2">
               {message.attachments.map((att) => (
-                <span
+                <AttachmentChip
                   key={att.id}
-                  className="inline-flex items-center gap-1.5 rounded-[2px] bg-[var(--mc-surface-strong)] px-2.5 py-1 text-xs text-[var(--mc-ink)]"
-                >
-                  {att.is_image ? (
-                    <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <FileText className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span className="max-w-[200px] truncate font-medium">{att.filename}</span>
-                  <span className="text-[var(--mc-ink-muted)]">
-                    {formatFileSize(att.size_bytes)}
-                  </span>
-                </span>
+                  attachment={att}
+                  variant="card"
+                  onPreview={onPreviewAttachment}
+                />
               ))}
             </div>
           )}

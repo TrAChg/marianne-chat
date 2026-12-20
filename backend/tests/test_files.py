@@ -1,7 +1,13 @@
 import io
+from pathlib import Path
 
 import pytest
 from PIL import Image
+from sqlalchemy import select
+
+from app.api.routes.files import _build_inline_content_disposition
+from app.core.session import CLIENT_ID_COOKIE
+from app.db.models import Attachment
 
 
 def _make_png_bytes() -> bytes:
@@ -153,3 +159,210 @@ async def test_upload_image_with_generic_mime_and_reject_decompression_bomb(
             headers=headers,
         )
         assert bomb_res.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_owner_can_fetch_png_pdf_and_txt_content_with_security_headers(make_client) -> None:
+    client, _ = await make_client()
+    headers = {"X-Client-ID": "visitor-owner-01"}
+    png_bytes = _make_png_bytes()
+    pdf_bytes = _make_minimal_pdf_bytes("Rapport Annuel 2026")
+    txt_bytes = b"Bonjour Marianne\nLigne 2"
+
+    async with client:
+        png_id = (
+            await client.post(
+                "/api/files/upload",
+                files={"file": ("diagram.png", png_bytes, "image/png")},
+                headers=headers,
+            )
+        ).json()["id"]
+        pdf_id = (
+            await client.post(
+                "/api/files/upload",
+                files={"file": ("Résumé été.pdf", pdf_bytes, "application/pdf")},
+                headers=headers,
+            )
+        ).json()["id"]
+        txt_id = (
+            await client.post(
+                "/api/files/upload",
+                files={"file": ("notes.txt", txt_bytes, "text/plain")},
+                headers=headers,
+            )
+        ).json()["id"]
+
+        png_res = await client.get(f"/api/files/{png_id}/content", headers=headers)
+        assert png_res.status_code == 200
+        assert png_res.content == png_bytes
+        assert png_res.headers["content-type"] == "image/png"
+        assert png_res.headers["x-content-type-options"] == "nosniff"
+        assert png_res.headers["x-frame-options"] == "DENY"
+        assert "private" in png_res.headers["cache-control"]
+        assert {v.strip() for v in png_res.headers["vary"].split(",")} >= {
+            "X-Client-ID",
+            "Cookie",
+        }
+        assert png_res.headers["content-disposition"] == 'inline; filename="diagram.png"'
+
+        cors_png_res = await client.get(
+            f"/api/files/{png_id}/content",
+            headers={**headers, "Origin": "http://localhost:5173"},
+        )
+        assert cors_png_res.status_code == 200
+        assert {v.strip() for v in cors_png_res.headers["vary"].split(",")} >= {
+            "X-Client-ID",
+            "Cookie",
+            "Origin",
+        }
+
+        pdf_res = await client.get(f"/api/files/{pdf_id}/content", headers=headers)
+        assert pdf_res.status_code == 200
+        assert pdf_res.content == pdf_bytes
+        assert pdf_res.headers["content-type"] == "application/pdf"
+        assert pdf_res.headers["x-content-type-options"] == "nosniff"
+        assert "private" in pdf_res.headers["cache-control"]
+        assert {v.strip() for v in pdf_res.headers["vary"].split(",")} >= {
+            "X-Client-ID",
+            "Cookie",
+        }
+        pdf_cd = pdf_res.headers["content-disposition"]
+        assert pdf_cd.startswith('inline; filename="Resume ete.pdf"')
+        assert "filename*=UTF-8''R%C3%A9sum%C3%A9%20%C3%A9t%C3%A9.pdf" in pdf_cd
+        assert "\r" not in pdf_cd and "\n" not in pdf_cd
+
+        txt_res = await client.get(f"/api/files/{txt_id}/content", headers=headers)
+        assert txt_res.status_code == 200
+        assert txt_res.content == txt_bytes
+        assert txt_res.headers["content-type"].startswith("text/plain")
+        assert txt_res.headers["x-content-type-options"] == "nosniff"
+        assert "private" in txt_res.headers["cache-control"]
+        assert {v.strip() for v in txt_res.headers["vary"].split(",")} >= {
+            "X-Client-ID",
+            "Cookie",
+        }
+        assert txt_res.headers["content-disposition"] == 'inline; filename="notes.txt"'
+
+        text_meta = await client.get(f"/api/files/{pdf_id}/text", headers=headers)
+        assert text_meta.status_code == 200
+        assert {v.strip() for v in text_meta.headers["vary"].split(",")} >= {
+            "X-Client-ID",
+            "Cookie",
+        }
+        body = text_meta.json()
+        assert body["id"] == pdf_id
+        assert body["mime_type"] == "application/pdf"
+        assert "Rapport Annuel 2026" in (body["extracted_text"] or "")
+        assert body["available_on_disk"] is True
+
+
+@pytest.mark.asyncio
+async def test_other_session_cookie_gets_404_on_content_and_text(make_client) -> None:
+    client, _ = await make_client()
+    owner_cookie = {CLIENT_ID_COOKIE: "session-owner-cookie-01"}
+    intruder_cookie = {CLIENT_ID_COOKIE: "session-intruder-cookie-02"}
+
+    async with client:
+        upload = await client.post(
+            "/api/files/upload",
+            files={"file": ("secret.txt", b"Confidentiel", "text/plain")},
+            cookies=owner_cookie,
+        )
+        assert upload.status_code == 201
+        att_id = upload.json()["id"]
+
+        owner_get = await client.get(f"/api/files/{att_id}/content", cookies=owner_cookie)
+        assert owner_get.status_code == 200
+
+        client.cookies.clear()
+        intruder_content = await client.get(
+            f"/api/files/{att_id}/content",
+            cookies=intruder_cookie,
+        )
+        assert intruder_content.status_code == 404
+
+        intruder_text = await client.get(
+            f"/api/files/{att_id}/text",
+            cookies=intruder_cookie,
+        )
+        assert intruder_text.status_code == 404
+
+        missing_content = await client.get(
+            "/api/files/nonexistent-id/content",
+            cookies=owner_cookie,
+        )
+        assert missing_content.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_missing_file_on_disk_returns_404_content_and_text_fallback(
+    make_client, tmp_path: Path
+) -> None:
+    client, _ = await make_client()
+    headers = {"X-Client-ID": "visitor-ephemeral-01"}
+
+    async with client:
+        upload = await client.post(
+            "/api/files/upload",
+            files={
+                "file": (
+                    "rapport-ephemere.pdf",
+                    _make_minimal_pdf_bytes("Texte extrait sauvegarde"),
+                    "application/pdf",
+                )
+            },
+            headers=headers,
+        )
+        assert upload.status_code == 201
+        att_id = upload.json()["id"]
+
+        stored_files = list((tmp_path / "uploads").rglob(f"{att_id}.*"))
+        assert len(stored_files) == 1
+        stored_files[0].unlink()
+
+        content_res = await client.get(f"/api/files/{att_id}/content", headers=headers)
+        assert content_res.status_code == 404
+        assert content_res.json()["detail"] == "Attachment file is no longer available on disk."
+
+        text_res = await client.get(f"/api/files/{att_id}/text", headers=headers)
+        assert text_res.status_code == 200
+        text_body = text_res.json()
+        assert text_body["id"] == att_id
+        assert text_body["filename"] == "rapport-ephemere.pdf"
+        assert text_body["mime_type"] == "application/pdf"
+        assert "Texte extrait sauvegarde" in (text_body["extracted_text"] or "")
+        assert text_body["available_on_disk"] is False
+
+
+@pytest.mark.asyncio
+async def test_content_endpoint_blocks_disallowed_mime_types(make_client) -> None:
+    client, _ = await make_client()
+    headers = {"X-Client-ID": "visitor-mime-guard-01"}
+
+    async with client:
+        upload = await client.post(
+            "/api/files/upload",
+            files={"file": ("note.txt", b"<svg onload=alert(1)></svg>", "text/plain")},
+            headers=headers,
+        )
+        assert upload.status_code == 201
+        att_id = upload.json()["id"]
+
+        db_manager = client._transport.app.state.db_manager  # type: ignore[attr-defined]
+        async with db_manager.session_factory() as session:
+            att = (
+                await session.execute(select(Attachment).where(Attachment.id == att_id))
+            ).scalar_one()
+            att.mime_type = "image/svg+xml"
+            await session.commit()
+
+        blocked = await client.get(f"/api/files/{att_id}/content", headers=headers)
+        assert blocked.status_code == 415
+
+
+def test_inline_content_disposition_strips_quotes_and_newlines() -> None:
+    header = _build_inline_content_disposition('bad"name\r\nSet-Cookie: x=1;été.pdf')
+    assert "\r" not in header
+    assert "\n" not in header
+    assert header.startswith('inline; filename="bad_nameSet-Cookie: x=1_ete.pdf"')
+    assert "filename*=UTF-8''" in header

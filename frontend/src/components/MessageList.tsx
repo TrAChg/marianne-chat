@@ -7,6 +7,7 @@ interface MessageListProps {
   isStreaming: boolean;
   onEditUserMessage: (messageId: string, newContent: string, attachments: AttachmentItem[]) => void;
   onRegenerateAssistant: (messageId: string) => void;
+  onPreviewAttachment?: (attachment: AttachmentItem) => void;
 }
 
 export function MessageList({
@@ -14,6 +15,7 @@ export function MessageList({
   isStreaming,
   onEditUserMessage,
   onRegenerateAssistant,
+  onPreviewAttachment,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -30,6 +32,7 @@ export function MessageList({
           isStreamingGlobal={isStreaming}
           onEditUserMessage={onEditUserMessage}
           onRegenerateAssistant={onRegenerateAssistant}
+          onPreviewAttachment={onPreviewAttachment}
         />
       ))}
       <div ref={bottomRef} />
