@@ -901,10 +901,18 @@ describe("useChatSession streaming hook", () => {
 
 describe("MarkdownRenderer monochrome KaTeX error handling", () => {
   it("renders malformed LaTeX errors in monochrome ink rather than red", () => {
-    const { container } = render(<MarkdownRenderer content={"$\\invalidmacro{1}$"} />);
-    const katexError = container.querySelector(".katex-error") as HTMLElement | null;
+    const parseErrorRender = render(<MarkdownRenderer content={"$\\frac{1}{$"} />);
+    const katexError = parseErrorRender.container.querySelector(".katex-error") as HTMLElement | null;
     expect(katexError).not.toBeNull();
     expect(katexError?.style.color).toBe("rgb(22, 22, 22)");
+
+    const unknownMacroRender = render(<MarkdownRenderer content={"$\\invalidmacro{1}$"} />);
+    const coloredErrorNode = unknownMacroRender.container.querySelector(
+      '[style*="color"]'
+    ) as HTMLElement | null;
+    expect(coloredErrorNode).not.toBeNull();
+    expect(coloredErrorNode?.style.color).toBe("rgb(22, 22, 22)");
+    expect(unknownMacroRender.container.innerHTML).not.toContain("#cc0000");
   });
 });
 

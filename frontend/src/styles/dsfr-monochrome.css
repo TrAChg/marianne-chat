@@ -43,43 +43,45 @@
     monospace;
 }
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-  box-shadow: none;
-}
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    box-shadow: none;
+  }
 
-html,
-body,
-#root {
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  background-color: var(--mc-canvas);
-  color: var(--mc-ink);
-  font-family: var(--mc-font-sans);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  color-scheme: light;
-}
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--mc-canvas);
+    color: var(--mc-ink);
+    font-family: var(--mc-font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    color-scheme: light;
+  }
 
-::selection {
-  background-color: #000000;
-  color: #ffffff;
-}
+  ::selection {
+    background-color: #000000;
+    color: #ffffff;
+  }
 
-:focus-visible {
-  outline: 2px solid #000000;
-  outline-offset: 2px;
-}
+  :focus-visible {
+    outline: 2px solid #000000;
+    outline-offset: 2px;
+  }
 
-button,
-input,
-select,
-textarea {
-  font-family: inherit;
-  color: inherit;
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+    color: inherit;
+  }
 }
 
 .mc-notice {
