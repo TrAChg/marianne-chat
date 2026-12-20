@@ -19,7 +19,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   };
 
   return (
-    <div className="my-4 rounded-[2px] bg-[var(--mc-surface)] overflow-hidden">
+    <div className="mc-code-block my-4 rounded-[2px] bg-[var(--mc-surface)] overflow-hidden">
       <div className="flex items-center justify-between bg-[var(--mc-surface-strong)] px-3.5 py-2 text-xs">
         <span className="font-mono uppercase tracking-wider text-[var(--mc-ink-muted)]">
           {language || "code"}
