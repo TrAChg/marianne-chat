@@ -10,9 +10,9 @@ Designed so anyone (including recruiters testing directly from a CV link) can op
 
 Marianne Chat follows a strict editorial monochrome discipline inspired by the French Design System de l'État (DSFR):
 
-- **100% Monochrome Palette**: Pure white reading canvas (`#FFFFFF`), subtle tonal surfaces (`#F6F6F6`, `#EEEEEE`), AAA-contrast black ink (`#161616`, > 15:1 contrast), and crisp solid black (`#000000`) primary actions and active selections. Zero colored accents, zero gradients, and zero drop shadows.
+- **100% Monochrome Light & Dark Palette**: Pure white Light canvas (`#FFFFFF`, tonal surfaces `#F6F6F6`/`#EEEEEE`, AAA ink `#161616` > 15:1 contrast, `#000000` actions) and pure black Dark canvas (`#0B0B0B`, tonal surfaces `#161616`/`#222222`, ink `#F5F5F5`, `#FFFFFF` actions), switched via a top-bar toggle persisted in `localStorage` (`marianne_theme`) with `prefers-color-scheme` detection. Zero colored accents, zero gradients, and zero drop shadows.
 - **Borderless Tonal Separation**: Layout zones (sidebar, user message blocks, composer surface, code blocks, welcome tiles) are separated through generous whitespace and neutral-gray tonal contrast instead of boxed borders.
-- **Typography & Accessibility**: Marianne typography (with Inter fallback) and JetBrains Mono for code blocks, sharp institutional `0px–2px` corners, and high-contrast `2px solid #000000` keyboard focus rings (RGAA-friendly).
+- **Typography & Accessibility**: Bundled official French Government **Marianne** `.woff2` fonts (`@gouvfr/dsfr`, with Inter fallback) and JetBrains Mono for code blocks, sharp institutional `0px–2px` corners, and high-contrast `2px solid` keyboard focus rings (`#000000` in light mode, `#FFFFFF` in dark mode; RGAA-friendly).
 
 ---
 
@@ -37,10 +37,10 @@ marianne-chat/
 │   └── uv.lock                  # Locked Python dependency graph
 ├── frontend/                    # React 19, Vite, TypeScript, Tailwind CSS v4
 │   ├── src/
-│   │   ├── components/          # Sidebar, TopBar, WelcomeScreen, MessageList, MessageItem, MarkdownRenderer, Composer
-│   │   ├── hooks/               # useChatSession (SSE streaming, AbortController, optimistic updates)
-│   │   ├── lib/                 # API client, SSE parser, localStorage X-Client-ID, date grouping
-│   │   ├── styles/              # dsfr-monochrome.css design system
+│   │   ├── components/          # Sidebar, TopBar, WelcomeScreen, MessageList, MessageItem, MarkdownRenderer, Composer, ArchitectureDrawer
+│   │   ├── hooks/               # useChatSession (SSE streaming, AbortController, cold-start wake-up retry, TTFT), useTheme
+│   │   ├── lib/                 # API client, SSE parser, X-Client-ID, date grouping, Markdown export, theme persistence
+│   │   ├── styles/              # dsfr-monochrome.css (Marianne fonts, Light/Dark tokens, @media print layout)
 │   │   └── test/                # Vitest + Testing Library test suite
 │   ├── Dockerfile               # Multi-stage build + SSE-friendly nginx /api proxy
 │   ├── nginx.conf
@@ -54,9 +54,12 @@ marianne-chat/
 
 ### Core Capabilities
 
-- **Real-time SSE Streaming & Cancellation**: Token-by-token `text/event-stream` responses with `AbortController` stop button and partial response preservation.
+- **Real-time SSE Streaming, Cancellation & Telemetry**: Token-by-token `text/event-stream` responses with `AbortController` stop button, partial response preservation, and discreet per-message model (or fallback) and client-measured first-token latency (TTFT) metadata.
 - **Rich Editorial Rendering**: GitHub Flavored Markdown (`remark-gfm`), borderless tonal tables, LaTeX math (`remark-math` + `rehype-katex`), and monochrome code blocks with 1-click Copy.
-- **Multi-Conversation Workspace**: Collapsible sidebar with live title & message search, date grouping (`Today`, `Previous 7 days`, `Older`), automatic 3–6 word title generation, inline rename, delete, message edit (truncates and re-runs), and assistant regenerate.
+- **Multi-Conversation Workspace & Keyboard Shortcuts**: Collapsible sidebar with live title & message search (`Ctrl/Cmd+K` focuses and opens search, `Esc` closes open drawers or the mobile sidebar), date grouping (`Today`, `Previous 7 days`, `Older`), automatic 3–6 word title generation, inline rename, delete, message edit (truncates and re-runs), and assistant regenerate.
+- **1-Click Conversation Export & Monochrome Print/PDF**: Export conversations as Markdown (`.md`) files including metadata, attachments, and model/TTFT telemetry, or print/save clean multi-page monochrome PDFs (`@media print` forces light monochrome palette and hides interactive chrome).
+- **Graceful Free-Tier Cold-Start Recovery**: Displays an unobtrusive server wake-up indicator (`Réveil du serveur…`) with automatic `/api/health` retries (and manual retry fallback) instead of raw connection errors during free-tier backend spin-up.
+- **À propos & Architecture Drawer**: Minimalist monochrome slide-over drawer in the top bar presenting the engineering design (FastAPI SSE, active 4-model Gemini/Gemma fallback chain, multimodal pipeline, zero-account session isolation & IP rate limiting, keyboard shortcuts, and GitHub link).
 - **Multimodal & Document Q&A**: Drag-and-drop or click upload for images (`PNG`, `JPEG`, `WEBP`) and documents (`PDF`, `TXT`, `MD`) with magic-byte validation, size caps, native multimodal byte streaming for Gemini models, and automatic `pypdf` text extraction fallback when switching to text-only Gemma models.
 - **Personas & Custom System Prompts**: Four built-in French/English personas (*Assistant Général*, *Ingénieur IA & Code*, *Rédaction Académique & Administrative*, *Analyse de Documents*) plus a per-conversation custom system prompt drawer.
 - **Zero-Account Multi-Visitor Separation**: Each browser generates a persistent anonymous UUID (`localStorage`, sent via `X-Client-ID` and mirrored to an `HttpOnly; SameSite=Lax` cookie); when neither `X-Client-ID` nor an existing session cookie is present (such as raw API clients), the backend generates a random UUID and persists it via an `HttpOnly; SameSite=Lax` cookie. Two visitors on the same office Wi-Fi never see each other's conversations, while a sliding-window IP rate limiter (with opt-in `TRUST_PROXY_HEADERS` / `TRUSTED_PROXY_HOPS` support for reverse proxies) protects free-tier quotas (`HTTP 429` + `Retry-After`).

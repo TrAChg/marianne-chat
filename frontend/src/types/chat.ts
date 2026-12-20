@@ -34,6 +34,12 @@ export interface AttachmentItem {
   created_at: string;
 }
 
+export interface HealthStatus {
+  status: string;
+  service: string;
+  api_key_configured?: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
@@ -41,6 +47,7 @@ export interface ChatMessage {
   content: string;
   model_used?: string | null;
   fallback_from?: string | null;
+  ttft_ms?: number | null;
   created_at: string;
   attachments: AttachmentItem[];
   isStreaming?: boolean;

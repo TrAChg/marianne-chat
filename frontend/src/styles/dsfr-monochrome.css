@@ -1,7 +1,6 @@
 @font-face {
   font-family: "Marianne";
-  src: url("https://cdn.jsdelivr.net/npm/@gouvfr/dsfr@1.12.1/dist/fonts/Marianne-Regular.woff2")
-    format("woff2");
+  src: url("@gouvfr/dsfr/dist/fonts/Marianne-Regular.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
@@ -9,8 +8,15 @@
 
 @font-face {
   font-family: "Marianne";
-  src: url("https://cdn.jsdelivr.net/npm/@gouvfr/dsfr@1.12.1/dist/fonts/Marianne-Medium.woff2")
-    format("woff2");
+  src: url("@gouvfr/dsfr/dist/fonts/Marianne-Regular_Italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Marianne";
+  src: url("@gouvfr/dsfr/dist/fonts/Marianne-Medium.woff2") format("woff2");
   font-weight: 500;
   font-style: normal;
   font-display: swap;
@@ -18,29 +24,72 @@
 
 @font-face {
   font-family: "Marianne";
-  src: url("https://cdn.jsdelivr.net/npm/@gouvfr/dsfr@1.12.1/dist/fonts/Marianne-Bold.woff2")
-    format("woff2");
+  src: url("@gouvfr/dsfr/dist/fonts/Marianne-Medium_Italic.woff2") format("woff2");
+  font-weight: 500;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Marianne";
+  src: url("@gouvfr/dsfr/dist/fonts/Marianne-Bold.woff2") format("woff2");
   font-weight: 700;
   font-style: normal;
   font-display: swap;
 }
 
-:root {
+@font-face {
+  font-family: "Marianne";
+  src: url("@gouvfr/dsfr/dist/fonts/Marianne-Bold_Italic.woff2") format("woff2");
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+}
+
+:root,
+[data-theme="light"] {
   --mc-canvas: #ffffff;
   --mc-surface: #f6f6f6;
   --mc-surface-strong: #eeeeee;
   --mc-surface-active: #e5e5e5;
   --mc-ink: #161616;
+  --mc-ink-strong: #000000;
   --mc-ink-muted: #555555;
   --mc-ink-subtle: #666666;
   --mc-action-bg: #000000;
   --mc-action-hover: #2a2a2a;
   --mc-action-ink: #ffffff;
+  --mc-disabled-bg: #d4d4d4;
+  --mc-disabled-ink: #666666;
+  --mc-scrim: rgba(0, 0, 0, 0.25);
+  --mc-scrollbar: #d4d4d4;
+  --mc-scrollbar-hover: #999999;
   --mc-radius: 2px;
   --mc-font-sans: "Marianne", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
     sans-serif;
   --mc-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     monospace;
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --mc-canvas: #0b0b0b;
+  --mc-surface: #161616;
+  --mc-surface-strong: #222222;
+  --mc-surface-active: #2e2e2e;
+  --mc-ink: #f5f5f5;
+  --mc-ink-strong: #ffffff;
+  --mc-ink-muted: #b0b0b0;
+  --mc-ink-subtle: #9a9a9a;
+  --mc-action-bg: #ffffff;
+  --mc-action-hover: #dcdcdc;
+  --mc-action-ink: #000000;
+  --mc-disabled-bg: #2a2a2a;
+  --mc-disabled-ink: #767676;
+  --mc-scrim: rgba(0, 0, 0, 0.7);
+  --mc-scrollbar: #333333;
+  --mc-scrollbar-hover: #555555;
+  color-scheme: dark;
 }
 
 @layer base {
@@ -62,16 +111,15 @@
     font-family: var(--mc-font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    color-scheme: light;
   }
 
   ::selection {
-    background-color: #000000;
-    color: #ffffff;
+    background-color: var(--mc-action-bg);
+    color: var(--mc-action-ink);
   }
 
   :focus-visible {
-    outline: 2px solid #000000;
+    outline: 2px solid var(--mc-ink-strong);
     outline-offset: 2px;
   }
 
@@ -82,12 +130,24 @@
     font-family: inherit;
     color: inherit;
   }
+
+  select option,
+  select optgroup {
+    background-color: var(--mc-surface);
+    color: var(--mc-ink);
+  }
+
+  input[type="search"]::-webkit-search-cancel-button,
+  input[type="search"]::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+  }
 }
 
 .mc-notice {
   background-color: var(--mc-surface);
   color: var(--mc-ink);
-  border-left: 3px solid var(--mc-ink);
+  border-left: 3px solid var(--mc-ink-strong);
   border-radius: 0;
 }
 
@@ -114,7 +174,7 @@
 .mc-prose h2,
 .mc-prose h3,
 .mc-prose h4 {
-  color: #000000;
+  color: var(--mc-ink-strong);
   font-weight: 700;
   letter-spacing: -0.015em;
   line-height: 1.3;
@@ -152,7 +212,7 @@
 }
 
 .mc-prose a {
-  color: #000000;
+  color: var(--mc-ink-strong);
   text-decoration: underline;
   text-underline-offset: 3px;
   text-decoration-thickness: 1px;
@@ -166,7 +226,7 @@
   margin: 1em 0;
   padding: 0.75rem 1rem;
   background-color: var(--mc-surface);
-  border-left: 3px solid var(--mc-ink);
+  border-left: 3px solid var(--mc-ink-strong);
   color: var(--mc-ink);
 }
 
@@ -181,7 +241,7 @@
   font-family: var(--mc-font-mono);
   font-size: 0.875em;
   background-color: var(--mc-surface-strong);
-  color: #000000;
+  color: var(--mc-ink-strong);
   padding: 0.12em 0.36em;
   border-radius: var(--mc-radius);
 }
@@ -209,7 +269,7 @@
 
 .mc-prose thead th {
   background-color: var(--mc-surface-strong);
-  color: #000000;
+  color: var(--mc-ink-strong);
   font-weight: 700;
   text-align: left;
   padding: 0.625rem 0.75rem;
@@ -231,6 +291,11 @@
   overflow-y: hidden;
 }
 
+[data-theme="dark"] .mc-prose .katex-error,
+[data-theme="dark"] .mc-prose .katex [style*="color"] {
+  color: var(--mc-ink) !important;
+}
+
 @keyframes mc-blink {
   0%,
   100% {
@@ -245,10 +310,22 @@
   display: inline-block;
   width: 0.5rem;
   height: 1rem;
-  background-color: #000000;
+  background-color: var(--mc-ink-strong);
   vertical-align: text-bottom;
   margin-left: 0.2rem;
   animation: mc-blink 0.9s steps(2, start) infinite;
+}
+
+.mc-pulse-dot {
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  background-color: var(--mc-ink-strong);
+  animation: mc-blink 1.2s ease-in-out infinite;
+}
+
+.mc-print-header {
+  display: none;
 }
 
 ::-webkit-scrollbar {
@@ -261,10 +338,72 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background-color: #d4d4d4;
+  background-color: var(--mc-scrollbar);
   border-radius: 0;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: #999999;
+  background-color: var(--mc-scrollbar-hover);
+}
+
+@media print {
+  @page {
+    margin: 18mm 16mm;
+  }
+
+  :root,
+  [data-theme="light"],
+  [data-theme="dark"] {
+    --mc-canvas: #ffffff;
+    --mc-surface: #f4f4f4;
+    --mc-surface-strong: #eaeaea;
+    --mc-surface-active: #dcdcdc;
+    --mc-ink: #161616;
+    --mc-ink-strong: #000000;
+    --mc-ink-muted: #444444;
+    --mc-ink-subtle: #555555;
+    --mc-action-bg: #000000;
+    --mc-action-ink: #ffffff;
+    color-scheme: light;
+  }
+
+  html,
+  body,
+  #root,
+  #root > div,
+  main,
+  .mc-print-scroll {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+    background-color: #ffffff !important;
+    color: #161616 !important;
+  }
+
+  .mc-no-print {
+    display: none !important;
+  }
+
+  .mc-print-header {
+    display: block !important;
+    padding-bottom: 12pt;
+    margin-bottom: 16pt;
+    border-bottom: 2px solid #000000;
+  }
+
+  .mc-prose h1,
+  .mc-prose h2,
+  .mc-prose h3,
+  .mc-prose h4 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .mc-prose .mc-code-block,
+  .mc-prose pre,
+  .mc-prose table,
+  .mc-prose blockquote {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
 }

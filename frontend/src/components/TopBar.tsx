@@ -1,5 +1,15 @@
-import { PanelLeftOpen, SlidersHorizontal, X } from "lucide-react";
+import {
+  Download,
+  Layers,
+  Moon,
+  PanelLeftOpen,
+  Printer,
+  SlidersHorizontal,
+  Sun,
+  X,
+} from "lucide-react";
 import { useEffect, useState } from "react";
+import type { Theme } from "../lib/theme";
 import type { FallbackNotice, ModelsCatalog, Persona } from "../types/chat";
 
 interface TopBarProps {
@@ -14,6 +24,15 @@ interface TopBarProps {
   onSelectModel: (modelId: string) => void;
   onSelectPersona: (personaId: string) => void;
   onSaveSystemPrompt: (prompt: string) => void;
+  isPromptDrawerOpen?: boolean;
+  onPromptDrawerOpenChange?: (open: boolean) => void;
+  canExport?: boolean;
+  onExportMarkdown?: () => void;
+  onPrint?: () => void;
+  isArchitectureOpen?: boolean;
+  onOpenArchitecture?: () => void;
+  theme?: Theme;
+  onToggleTheme?: () => void;
 }
 
 export function TopBar({
@@ -28,9 +47,29 @@ export function TopBar({
   onSelectModel,
   onSelectPersona,
   onSaveSystemPrompt,
+  isPromptDrawerOpen: controlledPromptOpen,
+  onPromptDrawerOpenChange,
+  canExport = false,
+  onExportMarkdown,
+  onPrint,
+  isArchitectureOpen = false,
+  onOpenArchitecture,
+  theme = "light",
+  onToggleTheme,
 }: TopBarProps) {
-  const [isPromptDrawerOpen, setIsPromptDrawerOpen] = useState(false);
+  const [uncontrolledPromptOpen, setUncontrolledPromptOpen] = useState(false);
   const [promptDraft, setPromptDraft] = useState(customSystemPrompt);
+
+  const isPromptDrawerOpen =
+    controlledPromptOpen !== undefined ? controlledPromptOpen : uncontrolledPromptOpen;
+
+  const setPromptDrawerOpen = (next: boolean) => {
+    if (onPromptDrawerOpenChange) {
+      onPromptDrawerOpenChange(next);
+    } else {
+      setUncontrolledPromptOpen(next);
+    }
+  };
 
   useEffect(() => {
     setPromptDraft(customSystemPrompt);
@@ -44,7 +83,7 @@ export function TopBar({
   const openModels = modelsCatalog?.models.filter((m) => m.tier === "open") ?? [];
 
   return (
-    <header className="w-full bg-[#FFFFFF]">
+    <header className="mc-no-print w-full bg-[var(--mc-canvas)]">
       <div className="mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3">
         <div className="flex flex-wrap items-center gap-2">
           {!isSidebarOpen && (
@@ -52,7 +91,7 @@ export function TopBar({
               type="button"
               onClick={onOpenSidebar}
               aria-label="Ouvrir la barre latérale"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-[2px] bg-[#F6F6F6] text-[#161616] hover:bg-[#EEEEEE] transition-colors cursor-pointer"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-[2px] bg-[var(--mc-surface)] text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)] transition-colors cursor-pointer"
             >
               <PanelLeftOpen className="h-4 w-4" />
             </button>
@@ -66,7 +105,7 @@ export function TopBar({
             aria-label="Sélection du modèle"
             value={selectedModelId}
             onChange={(e) => onSelectModel(e.target.value)}
-            className="h-8 rounded-[2px] bg-[#F6F6F6] px-2.5 text-xs font-medium text-[#161616] hover:bg-[#EEEEEE] border-0 cursor-pointer"
+            className="h-8 rounded-[2px] bg-[var(--mc-surface)] px-2.5 text-xs font-medium text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)] border-0 cursor-pointer"
           >
             <option value="auto">Auto · Flash-Lite → Gemma</option>
             {balancedModels.length > 0 && (
@@ -106,7 +145,7 @@ export function TopBar({
             aria-label="Sélection du persona"
             value={selectedPersonaId}
             onChange={(e) => onSelectPersona(e.target.value)}
-            className="h-8 rounded-[2px] bg-[#F6F6F6] px-2.5 text-xs font-medium text-[#161616] hover:bg-[#EEEEEE] border-0 cursor-pointer"
+            className="h-8 rounded-[2px] bg-[var(--mc-surface)] px-2.5 text-xs font-medium text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)] border-0 cursor-pointer"
           >
             {personas.length === 0 ? (
               <option value="general">Assistant Général</option>
@@ -121,12 +160,12 @@ export function TopBar({
 
           <button
             type="button"
-            onClick={() => setIsPromptDrawerOpen((open) => !open)}
+            onClick={() => setPromptDrawerOpen(!isPromptDrawerOpen)}
             aria-expanded={isPromptDrawerOpen}
             className={`inline-flex h-8 items-center gap-1.5 rounded-[2px] px-2.5 text-xs font-medium transition-colors cursor-pointer ${
               hasCustomPrompt || isPromptDrawerOpen
-                ? "bg-[#000000] text-[#FFFFFF]"
-                : "bg-[#F6F6F6] text-[#161616] hover:bg-[#EEEEEE]"
+                ? "bg-[var(--mc-action-bg)] text-[var(--mc-action-ink)]"
+                : "bg-[var(--mc-surface)] text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)]"
             }`}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -134,37 +173,100 @@ export function TopBar({
           </button>
         </div>
 
-        {fallbackNotice && (
-          <div
-            role="status"
-            className="mc-notice px-2.5 py-1 text-[11px] font-mono text-[#161616]"
-            title={`Repli automatique activé depuis ${fallbackNotice.fallbackFrom}`}
-          >
-            Repli · {fallbackNotice.modelUsed}
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {fallbackNotice && (
+            <div
+              role="status"
+              className="mc-notice px-2.5 py-1 text-[11px] font-mono text-[var(--mc-ink)]"
+              title={`Repli automatique activé depuis ${fallbackNotice.fallbackFrom}`}
+            >
+              Repli · {fallbackNotice.modelUsed}
+            </div>
+          )}
+
+          {canExport && onExportMarkdown && (
+            <button
+              type="button"
+              onClick={onExportMarkdown}
+              aria-label="Exporter en Markdown"
+              title="Exporter la conversation (.md)"
+              className="inline-flex h-8 items-center gap-1 rounded-[2px] bg-[var(--mc-surface)] px-2.5 text-xs font-medium text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)] transition-colors cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">.md</span>
+            </button>
+          )}
+
+          {canExport && onPrint && (
+            <button
+              type="button"
+              onClick={onPrint}
+              aria-label="Imprimer ou enregistrer en PDF"
+              title="Imprimer / PDF"
+              className="inline-flex h-8 items-center gap-1 rounded-[2px] bg-[var(--mc-surface)] px-2.5 text-xs font-medium text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)] transition-colors cursor-pointer"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">PDF</span>
+            </button>
+          )}
+
+          {onOpenArchitecture && (
+            <button
+              type="button"
+              onClick={onOpenArchitecture}
+              aria-expanded={isArchitectureOpen}
+              aria-haspopup="dialog"
+              className={`inline-flex h-8 items-center gap-1.5 rounded-[2px] px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                isArchitectureOpen
+                  ? "bg-[var(--mc-action-bg)] text-[var(--mc-action-ink)]"
+                  : "bg-[var(--mc-surface)] text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)]"
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>Architecture</span>
+            </button>
+          )}
+
+          {onToggleTheme && (
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label={theme === "dark" ? "Activer le thème clair" : "Activer le thème sombre"}
+              aria-pressed={theme === "dark"}
+              title={theme === "dark" ? "Passer en mode clair" : "Passer en mode sombre"}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-[2px] bg-[var(--mc-surface)] text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)] transition-colors cursor-pointer"
+            >
+              {theme === "dark" ? (
+                <Sun className="h-3.5 w-3.5" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
       {isPromptDrawerOpen && (
         <div className="mx-auto w-full max-w-[760px] px-4 sm:px-6 pb-3">
-          <div className="rounded-[2px] bg-[#F6F6F6] p-4 space-y-3">
+          <div className="rounded-[2px] bg-[var(--mc-surface)] p-4 space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h2 className="m-0 text-xs font-bold uppercase tracking-wider text-[#000000]">
+                <h2 className="m-0 text-xs font-bold uppercase tracking-wider text-[var(--mc-ink-strong)]">
                   Instructions système personnalisées
                 </h2>
                 {activePersona && (
-                  <p className="mt-1 mb-0 text-xs text-[#555555]">
-                    Persona actif : <strong className="text-[#161616]">{activePersona.name}</strong>{" "}
-                    — {activePersona.description}
+                  <p className="mt-1 mb-0 text-xs text-[var(--mc-ink-muted)]">
+                    Persona actif :{" "}
+                    <strong className="text-[var(--mc-ink)]">{activePersona.name}</strong> —{" "}
+                    {activePersona.description}
                   </p>
                 )}
               </div>
               <button
                 type="button"
-                onClick={() => setIsPromptDrawerOpen(false)}
+                onClick={() => setPromptDrawerOpen(false)}
                 aria-label="Fermer le panneau du prompt système"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-[2px] text-[#555555] hover:bg-[#EEEEEE] hover:text-[#000000] cursor-pointer"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-[2px] text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-strong)] hover:text-[var(--mc-ink-strong)] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -179,7 +281,7 @@ export function TopBar({
                 "Laissez vide pour utiliser le prompt par défaut du persona sélectionné."
               }
               aria-label="Prompt système personnalisé"
-              className="w-full resize-y rounded-[2px] bg-[#FFFFFF] px-3 py-2 text-xs leading-relaxed text-[#161616] placeholder:text-[#666666] border-0"
+              className="w-full resize-y rounded-[2px] bg-[var(--mc-canvas)] px-3 py-2 text-xs leading-relaxed text-[var(--mc-ink)] placeholder:text-[var(--mc-ink-subtle)] border-0"
             />
 
             <div className="flex items-center justify-end gap-2">
@@ -189,7 +291,7 @@ export function TopBar({
                   setPromptDraft("");
                   onSaveSystemPrompt("");
                 }}
-                className="rounded-[2px] bg-[#EEEEEE] px-3 py-1.5 text-xs font-medium text-[#161616] hover:bg-[#E5E5E5] cursor-pointer"
+                className="rounded-[2px] bg-[var(--mc-surface-strong)] px-3 py-1.5 text-xs font-medium text-[var(--mc-ink)] hover:bg-[var(--mc-surface-active)] cursor-pointer"
               >
                 Réinitialiser
               </button>
@@ -197,9 +299,9 @@ export function TopBar({
                 type="button"
                 onClick={() => {
                   onSaveSystemPrompt(promptDraft);
-                  setIsPromptDrawerOpen(false);
+                  setPromptDrawerOpen(false);
                 }}
-                className="rounded-[2px] bg-[#000000] px-3 py-1.5 text-xs font-medium text-[#FFFFFF] hover:bg-[#2A2A2A] cursor-pointer"
+                className="rounded-[2px] bg-[var(--mc-action-bg)] px-3 py-1.5 text-xs font-medium text-[var(--mc-action-ink)] hover:bg-[var(--mc-action-hover)] cursor-pointer"
               >
                 Appliquer
               </button>

@@ -5,8 +5,10 @@ import {
   deleteConversation,
   fetchConversation,
   fetchConversations,
+  fetchHealth,
   fetchModels,
   fetchPersonas,
+  isTransientWakeupError,
   regenerateConversationMessage,
   streamConversationMessage,
   updateConversation,
@@ -28,12 +30,34 @@ function formatApiError(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
+const WAKE_SLOW_THRESHOLD_MS = 1500;
+const WAKE_RETRY_DELAYS_MS = [1500, 2500, 4000, 6000, 8000, 8000];
+
+function waitWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export function useChatSession() {
   const [modelsCatalog, setModelsCatalog] = useState<ModelsCatalog | null>(null);
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [activeConversationTitle, setActiveConversationTitle] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [selectedModelId, setSelectedModelId] = useState("auto");
   const [selectedPersonaId, setSelectedPersonaId] = useState("general");
@@ -42,21 +66,30 @@ export function useChatSession() {
   const [isUploading, setIsUploading] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isLoadingConversation, setIsLoadingConversation] = useState(false);
+  const [isWakingBackend, setIsWakingBackend] = useState(false);
+  const [wakeAttempt, setWakeAttempt] = useState(0);
+  const [wakeFailed, setWakeFailed] = useState(false);
+  const [bootGeneration, setBootGeneration] = useState(0);
   const [fallbackNotice, setFallbackNotice] = useState<FallbackNotice | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const isStreamingRef = useRef(false);
   const loadAbortControllerRef = useRef<AbortController | null>(null);
+  const isFirstSearchEffectRef = useRef(true);
   const loadSeqRef = useRef(0);
   const streamSeqRef = useRef(0);
   const listSeqRef = useRef(0);
+  const activeConversationIdRef = useRef(activeConversationId);
+  activeConversationIdRef.current = activeConversationId;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const fallbackNoticeRef = useRef(fallbackNotice);
   fallbackNoticeRef.current = fallbackNotice;
   const searchQueryRef = useRef(searchQuery);
   searchQueryRef.current = searchQuery;
+  const isWakingBackendRef = useRef(isWakingBackend);
+  isWakingBackendRef.current = isWakingBackend;
 
   const refreshConversations = useCallback(async (query?: string) => {
     const requestSeq = ++listSeqRef.current;
@@ -66,36 +99,130 @@ export function useChatSession() {
       setConversations(list);
     } catch (err) {
       if (listSeqRef.current !== requestSeq) return;
+      if (isWakingBackendRef.current && isTransientWakeupError(err)) return;
       setErrorMessage(err instanceof Error ? err.message : "Impossible de charger l'historique.");
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const initialListSeq = ++listSeqRef.current;
-    Promise.all([fetchModels(), fetchPersonas(), fetchConversations()])
-      .then(([catalog, personaList, convList]) => {
-        if (!active) return;
-        setModelsCatalog(catalog);
-        setPersonas(personaList);
-        if (listSeqRef.current === initialListSeq) {
-          setConversations(convList);
-        }
-      })
-      .catch((err) => {
-        if (!active) return;
-        setErrorMessage(
-          err instanceof Error ? err.message : "Impossible de contacter le serveur."
-        );
-      });
-
-    return () => {
-      active = false;
-    };
+  const retryBackendBoot = useCallback(() => {
+    setWakeFailed(false);
+    setErrorMessage(null);
+    setBootGeneration((gen) => gen + 1);
   }, []);
 
   useEffect(() => {
+    let active = true;
+    const bootController = new AbortController();
+    const setWakingBackend = (waking: boolean) => {
+      isWakingBackendRef.current = waking;
+      setIsWakingBackend(waking);
+    };
+    let slowTimer: number | null = window.setTimeout(() => {
+      if (active) {
+        setWakingBackend(true);
+      }
+    }, WAKE_SLOW_THRESHOLD_MS);
+
+    const clearSlowTimer = () => {
+      if (slowTimer !== null) {
+        window.clearTimeout(slowTimer);
+        slowTimer = null;
+      }
+    };
+
+    const runBoot = async () => {
+      setWakeFailed(false);
+      setWakeAttempt(0);
+
+      for (let attempt = 0; attempt <= WAKE_RETRY_DELAYS_MS.length; attempt += 1) {
+        if (!active || bootController.signal.aborted) return;
+
+        if (attempt > 0) {
+          setWakingBackend(true);
+          setWakeAttempt(attempt);
+          try {
+            await waitWithSignal(WAKE_RETRY_DELAYS_MS[attempt - 1], bootController.signal);
+          } catch {
+            return;
+          }
+        }
+
+        if (!active || bootController.signal.aborted) return;
+
+        try {
+          if (attempt > 0) {
+            await fetchHealth(bootController.signal);
+          }
+
+          if (!active || bootController.signal.aborted) return;
+          const bootSearchQuery = searchQueryRef.current;
+          const initialListSeq = ++listSeqRef.current;
+
+          const [catalog, personaList, convList] = await Promise.all([
+            fetchModels(bootController.signal),
+            fetchPersonas(bootController.signal),
+            fetchConversations(bootSearchQuery, bootController.signal),
+          ]);
+
+          if (!active) return;
+          clearSlowTimer();
+          setModelsCatalog(catalog);
+          setPersonas(personaList);
+          setWakingBackend(false);
+          setWakeAttempt(0);
+          setWakeFailed(false);
+          setErrorMessage(null);
+          if (searchQueryRef.current !== bootSearchQuery) {
+            void refreshConversations(searchQueryRef.current);
+          } else if (listSeqRef.current === initialListSeq) {
+            setConversations(convList);
+          }
+          return;
+        } catch (err) {
+          if (!active || (err instanceof DOMException && err.name === "AbortError")) {
+            return;
+          }
+
+          if (isTransientWakeupError(err)) {
+            clearSlowTimer();
+            if (attempt < WAKE_RETRY_DELAYS_MS.length) {
+              setWakingBackend(true);
+              continue;
+            }
+            setWakingBackend(false);
+            setWakeFailed(true);
+            return;
+          }
+
+          clearSlowTimer();
+          setWakingBackend(false);
+          setErrorMessage(
+            err instanceof Error ? err.message : "Impossible de contacter le serveur."
+          );
+          return;
+        }
+      }
+    };
+
+    void runBoot();
+
+    return () => {
+      active = false;
+      clearSlowTimer();
+      bootController.abort();
+    };
+  }, [bootGeneration, refreshConversations]);
+
+  useEffect(() => {
+    if (isFirstSearchEffectRef.current) {
+      isFirstSearchEffectRef.current = false;
+      return;
+    }
+    if (isWakingBackendRef.current) {
+      return;
+    }
     const timer = window.setTimeout(() => {
+      if (isWakingBackendRef.current) return;
       void refreshConversations(searchQuery);
     }, 180);
     return () => window.clearTimeout(timer);
@@ -123,7 +250,9 @@ export function useChatSession() {
     isStreamingRef.current = false;
     setIsLoadingConversation(false);
     setIsStreaming(false);
+    activeConversationIdRef.current = null;
     setActiveConversationId(null);
+    setActiveConversationTitle(null);
     setMessages([]);
     setPendingAttachments([]);
     setFallbackNotice(null);
@@ -148,7 +277,9 @@ export function useChatSession() {
       if (loadSeqRef.current !== requestSeq) {
         return;
       }
+      activeConversationIdRef.current = detail.id;
       setActiveConversationId(detail.id);
+      setActiveConversationTitle(detail.title);
       setMessages(detail.messages);
       setSelectedModelId(detail.model_id);
       setSelectedPersonaId(detail.persona_id);
@@ -193,6 +324,9 @@ export function useChatSession() {
       setConversations((prev) =>
         prev.map((c) => (c.id === conversationId ? { ...c, ...updated } : c))
       );
+      if (activeConversationIdRef.current === conversationId) {
+        setActiveConversationTitle(updated.title);
+      }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Échec du renommage.");
     }
@@ -308,6 +442,9 @@ export function useChatSession() {
         ) {
           return;
         }
+        if (activeConversationIdRef.current === detail.id) {
+          setActiveConversationTitle(detail.title);
+        }
         setMessages(detail.messages);
       } catch {
         return;
@@ -364,7 +501,9 @@ export function useChatSession() {
             return;
           }
           conversationId = created.id;
+          activeConversationIdRef.current = created.id;
           setActiveConversationId(created.id);
+          setActiveConversationTitle(created.title);
           listSeqRef.current += 1;
           setConversations((prev) => [created, ...prev]);
         }
@@ -411,6 +550,8 @@ export function useChatSession() {
 
         currentAssistantId = tempAssistantId;
         currentUserId = tempUserId;
+        const streamStartedAt = performance.now();
+        let firstTokenRecorded = false;
 
         await streamConversationMessage(
           conversationId,
@@ -460,9 +601,20 @@ export function useChatSession() {
             },
             onToken: ({ text }) => {
               if (!isCurrentStream()) return;
+              let measuredTtft: number | undefined;
+              if (!firstTokenRecorded && text.length > 0) {
+                firstTokenRecorded = true;
+                measuredTtft = Math.max(0, Math.round(performance.now() - streamStartedAt));
+              }
               setMessages((prev) =>
                 prev.map((m) =>
-                  m.id === currentAssistantId ? { ...m, content: m.content + text } : m
+                  m.id === currentAssistantId
+                    ? {
+                        ...m,
+                        content: m.content + text,
+                        ...(measuredTtft !== undefined ? { ttft_ms: measuredTtft } : {}),
+                      }
+                    : m
                 )
               );
             },
@@ -471,6 +623,9 @@ export function useChatSession() {
               setConversations((prev) =>
                 prev.map((c) => (c.id === conversation_id ? { ...c, title } : c))
               );
+              if (activeConversationIdRef.current === conversation_id) {
+                setActiveConversationTitle(title);
+              }
             },
             onDone: (done) => {
               if (!isCurrentStream()) return;
@@ -622,6 +777,8 @@ export function useChatSession() {
       let responseOpened = false;
       let hasStreamStarted = false;
       let receivedTerminalEvent = false;
+      const streamStartedAt = performance.now();
+      let firstTokenRecorded = false;
 
       try {
         await regenerateConversationMessage(
@@ -662,9 +819,20 @@ export function useChatSession() {
             },
             onToken: ({ text }) => {
               if (!isCurrentStream()) return;
+              let measuredTtft: number | undefined;
+              if (!firstTokenRecorded && text.length > 0) {
+                firstTokenRecorded = true;
+                measuredTtft = Math.max(0, Math.round(performance.now() - streamStartedAt));
+              }
               setMessages((prev) =>
                 prev.map((m) =>
-                  m.id === currentAssistantId ? { ...m, content: m.content + text } : m
+                  m.id === currentAssistantId
+                    ? {
+                        ...m,
+                        content: m.content + text,
+                        ...(measuredTtft !== undefined ? { ttft_ms: measuredTtft } : {}),
+                      }
+                    : m
                 )
               );
             },
@@ -775,6 +943,7 @@ export function useChatSession() {
     searchQuery,
     setSearchQuery,
     activeConversationId,
+    activeConversationTitle,
     messages,
     selectedModelId,
     selectedPersonaId,
@@ -783,6 +952,11 @@ export function useChatSession() {
     isUploading,
     isStreaming,
     isLoadingConversation,
+    isWakingBackend,
+    wakeAttempt,
+    wakeMaxAttempts: WAKE_RETRY_DELAYS_MS.length,
+    wakeFailed,
+    retryBackendBoot,
     fallbackNotice,
     errorMessage,
     dismissError: () => setErrorMessage(null),

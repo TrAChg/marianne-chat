@@ -19,15 +19,15 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   };
 
   return (
-    <div className="my-4 rounded-[2px] bg-[#F6F6F6] overflow-hidden">
-      <div className="flex items-center justify-between bg-[#EEEEEE] px-3.5 py-2 text-xs">
-        <span className="font-mono uppercase tracking-wider text-[#555555]">
+    <div className="mc-code-block my-4 rounded-[2px] bg-[var(--mc-surface)] overflow-hidden">
+      <div className="flex items-center justify-between bg-[var(--mc-surface-strong)] px-3.5 py-2 text-xs">
+        <span className="font-mono uppercase tracking-wider text-[var(--mc-ink-muted)]">
           {language || "code"}
         </span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1.5 rounded-[2px] px-2 py-0.5 text-xs font-medium text-[#161616] hover:bg-[#E5E5E5] transition-colors cursor-pointer"
+          className="mc-no-print inline-flex items-center gap-1.5 rounded-[2px] px-2 py-0.5 text-xs font-medium text-[var(--mc-ink)] hover:bg-[var(--mc-surface-active)] transition-colors cursor-pointer"
           aria-label="Copier le code"
         >
           {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
@@ -36,7 +36,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
       </div>
       <div className="overflow-x-auto px-4 py-3.5">
         <pre>
-          <code className="font-mono text-[0.84375rem] leading-relaxed text-[#161616]">
+          <code className="font-mono text-[0.84375rem] leading-relaxed text-[var(--mc-ink)]">
             {code}
           </code>
         </pre>

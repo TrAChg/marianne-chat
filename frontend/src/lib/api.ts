@@ -2,6 +2,7 @@ import type {
   AttachmentItem,
   ConversationDetail,
   ConversationSummary,
+  HealthStatus,
   ModelsCatalog,
   Persona,
 } from "../types/chat";
@@ -70,17 +71,31 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-export function fetchModels(): Promise<ModelsCatalog> {
-  return requestJson<ModelsCatalog>("/api/models");
+export function isTransientWakeupError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return err.status === 0 || err.status === 502 || err.status === 503 || err.status === 504;
+  }
+  return err instanceof TypeError;
 }
 
-export function fetchPersonas(): Promise<Persona[]> {
-  return requestJson<Persona[]>("/api/personas");
+export function fetchHealth(signal?: AbortSignal): Promise<HealthStatus> {
+  return requestJson<HealthStatus>("/api/health", { signal });
 }
 
-export function fetchConversations(query?: string): Promise<ConversationSummary[]> {
+export function fetchModels(signal?: AbortSignal): Promise<ModelsCatalog> {
+  return requestJson<ModelsCatalog>("/api/models", { signal });
+}
+
+export function fetchPersonas(signal?: AbortSignal): Promise<Persona[]> {
+  return requestJson<Persona[]>("/api/personas", { signal });
+}
+
+export function fetchConversations(
+  query?: string,
+  signal?: AbortSignal
+): Promise<ConversationSummary[]> {
   const params = query?.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
-  return requestJson<ConversationSummary[]>(`/api/conversations${params}`);
+  return requestJson<ConversationSummary[]>(`/api/conversations${params}`, { signal });
 }
 
 export function createConversation(
