@@ -148,21 +148,8 @@ cd frontend && npm run typecheck && npm run lint && npm run test && npm run buil
 
 ---
 
-## Deployment Guide (Render + Vercel)
+## Deployment (Render + Vercel)
 
-For the full production checklist and security model, see [docs/architecture.md](docs/architecture.md).
+Marianne Chat includes free-tier deployment configs for the Docker-backed FastAPI backend ([`render.yaml`](render.yaml)) and the React SPA frontend ([`frontend/vercel.json`](frontend/vercel.json)).
 
-### Backend on Render (1-Click Blueprint)
-
-1. In Render, choose **New -> Blueprint** and connect this repository. Render automatically detects [`render.yaml`](render.yaml) (`runtime: docker`, `backend/Dockerfile`, `plan: free`, `/api/health` health check, `TRUST_PROXY_HEADERS=true`, `TRUSTED_PROXY_HOPS=2`).
-2. Set the two secret/environment values prompted by the Blueprint:
-   - `GEMINI_API_KEY`: your Google AI Studio API key
-   - `CORS_ORIGINS`: your Vercel frontend URL (e.g. `https://marianne-chat.vercel.app`)
-3. Deploy and copy your Render URL (e.g. `https://marianne-chat-api.onrender.com`). During M3 smoke testing on your live Render service, verify the actual `X-Forwarded-For` hop count and adjust `TRUSTED_PROXY_HOPS` if your edge path differs.
-
-### Frontend on Vercel
-
-1. Import the repository in Vercel and set Root Directory to `frontend` (Framework Preset: **Vite**). [`frontend/vercel.json`](frontend/vercel.json) automatically provides SPA fallback rewrites and HTTP security headers.
-2. Set Environment Variable:
-   - `VITE_API_BASE_URL`: your Render backend URL (e.g. `https://marianne-chat-api.onrender.com`, no trailing slash).
-3. Deploy and ensure `CORS_ORIGINS` on Render matches your live Vercel URL. Visitors can open the Vercel URL and start chatting immediately with zero signup.
+For the step-by-step Render Blueprint, Vercel, CORS, and proxy-hop verification checklist, see [docs/architecture.md](docs/architecture.md).

@@ -72,7 +72,7 @@ To protect free-tier Google AI Studio quotas without requiring accounts:
 
 - `SlidingWindowRateLimiter` (`backend/app/core/rate_limit.py`) enforces per-minute (`RATE_LIMIT_PER_MINUTE`, default `15`) and per-day (`RATE_LIMIT_PER_DAY`, default `100`) sliding windows in memory with bounded key eviction (`max_tracked_keys=10_000`) to prevent unbounded memory growth.
 - When limits are exceeded, the API returns `HTTP 429` with a `Retry-After` header (exposed through CORS `expose_headers`).
-- **Spoofing protection**: `extract_client_ip()` ignores `X-Forwarded-For` and `X-Real-IP` by default (`TRUST_PROXY_HEADERS=false`). Behind nginx or a single reverse proxy, set `TRUST_PROXY_HEADERS=true` and `TRUSTED_PROXY_HOPS=1`; on Render (which typically fronts services with Cloudflare plus Render's load balancer), `render.yaml` defaults to `TRUSTED_PROXY_HOPS=2` so the limiter reads the hop appended by the trusted proxy chain (`hops[-TRUSTED_PROXY_HOPS]`) rather than a client-forged leftmost header entry. Operators should verify the actual `X-Forwarded-For` hop count on their live Render service during M3 smoke testing and adjust `TRUSTED_PROXY_HOPS` if their edge path differs.
+- **Spoofing protection**: `extract_client_ip()` ignores `X-Forwarded-For` and `X-Real-IP` by default (`TRUST_PROXY_HEADERS=false`). Behind nginx or a single reverse proxy, set `TRUST_PROXY_HEADERS=true` and `TRUSTED_PROXY_HOPS=1`; on Render (which typically fronts services with Cloudflare plus Render's load balancer), `render.yaml` defaults to `TRUSTED_PROXY_HOPS=2` so the limiter reads the hop appended by the trusted proxy chain (`hops[-TRUSTED_PROXY_HOPS]`) rather than a client-forged leftmost header entry. Operators should verify the actual `X-Forwarded-For` hop count on their live Render service after deployment and adjust `TRUSTED_PROXY_HOPS` if their edge path differs.
 
 ### Defense-in-Depth Controls
 
@@ -102,7 +102,7 @@ This repository includes a root `render.yaml` Blueprint pre-configured for the R
 3. Supply the two `sync: false` environment variables when prompted:
    - `GEMINI_API_KEY`: your Google AI Studio API key.
    - `CORS_ORIGINS`: your Vercel production URL (initially you can set a placeholder, then update it right after Step 3, e.g. `https://marianne-chat.vercel.app`).
-4. Confirm `TRUST_PROXY_HEADERS=true` and `TRUSTED_PROXY_HOPS=2` remain set (already defined in `render.yaml`). During M3 smoke testing on your live Render service, inspect the incoming `X-Forwarded-For` header hop count and adjust `TRUSTED_PROXY_HOPS` if your edge path differs.
+4. Confirm `TRUST_PROXY_HEADERS=true` and `TRUSTED_PROXY_HOPS=2` remain set (already defined in `render.yaml`). After deploying your live Render service, inspect the incoming `X-Forwarded-For` header hop count during smoke testing and adjust `TRUSTED_PROXY_HOPS` if your edge path differs.
 5. Wait for the first build to pass the `/api/health` check and copy your Render service URL (e.g. `https://marianne-chat-api.onrender.com`).
 
 > **Note on Render Free Tier:** Free web services spin down after 15 minutes of inactivity and use an ephemeral filesystem (SQLite data resets on redeploy/restart), which is ideal for a zero-cost portfolio demo.
