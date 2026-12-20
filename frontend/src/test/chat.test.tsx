@@ -1429,6 +1429,16 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
     let healthCalls = 0;
     let allowRecovery = false;
     const conversationUrls: string[] = [];
+    const nowIso = new Date().toISOString();
+    const matchingConv = {
+      id: "conv-budget",
+      title: "Budget 2026",
+      persona_id: "general",
+      system_prompt: null,
+      model_id: "auto",
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -1459,7 +1469,10 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
         if (!allowRecovery) {
           return new Response("Service Unavailable", { status: 503 });
         }
-        return new Response(JSON.stringify([]), { status: 200 });
+        return new Response(
+          JSON.stringify(url.includes("?q=budget") ? [matchingConv] : []),
+          { status: 200 }
+        );
       }
       return new Response("Not Found", { status: 404 });
     });
@@ -1473,26 +1486,25 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
     expect(result.current.isWakingBackend).toBe(true);
     expect(result.current.errorMessage).toBeNull();
     expect(healthCalls).toBe(0);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-
-    expect(result.current.isWakingBackend).toBe(true);
-    expect(healthCalls).toBe(1);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2400);
-    });
-
-    allowRecovery = true;
+    expect(conversationUrls).toHaveLength(1);
 
     act(() => {
       result.current.setSearchQuery("budget");
     });
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+
+    expect(result.current.isWakingBackend).toBe(true);
+    expect(result.current.errorMessage).toBeNull();
+    expect(healthCalls).toBe(1);
+    expect(conversationUrls).toHaveLength(1);
+
+    allowRecovery = true;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
     });
 
     expect(result.current.isWakingBackend).toBe(false);
@@ -1500,13 +1512,25 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
     expect(result.current.errorMessage).toBeNull();
     expect(healthCalls).toBe(2);
     expect(conversationUrls[conversationUrls.length - 1]).toContain("?q=budget");
+    expect(result.current.conversations.map((c) => c.id)).toEqual(["conv-budget"]);
   });
 
-  it("displays the calm wake-up banner in App, disables submission during wake-up, and clears on recovery", async () => {
+  it("displays the calm wake-up banner in App, disables submission during wake-up, and reconciles search on recovery", async () => {
     let healthCalls = 0;
     let resolveModels!: (res: Response) => void;
     let resolvePersonas!: (res: Response) => void;
     let resolveConvs!: (res: Response) => void;
+    const conversationUrls: string[] = [];
+    const nowIso = new Date().toISOString();
+    const filteredConv = {
+      id: "conv-filtered",
+      title: "Budget filtré",
+      persona_id: "general",
+      system_prompt: null,
+      model_id: "auto",
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -1527,6 +1551,10 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
         });
       }
       if (url.includes("/api/conversations")) {
+        conversationUrls.push(url);
+        if (url.includes("?q=budget")) {
+          return new Response(JSON.stringify([filteredConv]), { status: 200 });
+        }
         return await new Promise<Response>((resolve) => {
           resolveConvs = resolve;
         });
@@ -1545,6 +1573,14 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
 
     expect(healthCalls).toBe(0);
     expect(screen.getByText(/Réveil du serveur/i)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    const searchInput = screen.getByLabelText("Rechercher dans les conversations");
+    fireEvent.change(searchInput, { target: { value: "budget" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(conversationUrls).toHaveLength(1);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
     const textarea = screen.getByLabelText("Message à envoyer");
@@ -1572,5 +1608,7 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
     expect(
       screen.getByRole("button", { name: /Note de synthèse structurée/i })
     ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Budget filtré" })).toBeInTheDocument();
+    expect(conversationUrls[conversationUrls.length - 1]).toContain("?q=budget");
   });
 });

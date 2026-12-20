@@ -88,6 +88,8 @@ export function useChatSession() {
   fallbackNoticeRef.current = fallbackNotice;
   const searchQueryRef = useRef(searchQuery);
   searchQueryRef.current = searchQuery;
+  const isWakingBackendRef = useRef(isWakingBackend);
+  isWakingBackendRef.current = isWakingBackend;
 
   const refreshConversations = useCallback(async (query?: string) => {
     const requestSeq = ++listSeqRef.current;
@@ -97,6 +99,7 @@ export function useChatSession() {
       setConversations(list);
     } catch (err) {
       if (listSeqRef.current !== requestSeq) return;
+      if (isWakingBackendRef.current && isTransientWakeupError(err)) return;
       setErrorMessage(err instanceof Error ? err.message : "Impossible de charger l'historique.");
     }
   }, []);
@@ -110,9 +113,13 @@ export function useChatSession() {
   useEffect(() => {
     let active = true;
     const bootController = new AbortController();
+    const setWakingBackend = (waking: boolean) => {
+      isWakingBackendRef.current = waking;
+      setIsWakingBackend(waking);
+    };
     let slowTimer: number | null = window.setTimeout(() => {
       if (active) {
-        setIsWakingBackend(true);
+        setWakingBackend(true);
       }
     }, WAKE_SLOW_THRESHOLD_MS);
 
@@ -131,7 +138,7 @@ export function useChatSession() {
         if (!active || bootController.signal.aborted) return;
 
         if (attempt > 0) {
-          setIsWakingBackend(true);
+          setWakingBackend(true);
           setWakeAttempt(attempt);
           try {
             await waitWithSignal(WAKE_RETRY_DELAYS_MS[attempt - 1], bootController.signal);
@@ -141,29 +148,35 @@ export function useChatSession() {
         }
 
         if (!active || bootController.signal.aborted) return;
-        const initialListSeq = ++listSeqRef.current;
 
         try {
           if (attempt > 0) {
             await fetchHealth(bootController.signal);
           }
 
+          if (!active || bootController.signal.aborted) return;
+          const bootSearchQuery = searchQueryRef.current;
+          const initialListSeq = ++listSeqRef.current;
+
           const [catalog, personaList, convList] = await Promise.all([
             fetchModels(bootController.signal),
             fetchPersonas(bootController.signal),
-            fetchConversations(searchQueryRef.current, bootController.signal),
+            fetchConversations(bootSearchQuery, bootController.signal),
           ]);
 
           if (!active) return;
           clearSlowTimer();
           setModelsCatalog(catalog);
           setPersonas(personaList);
-          if (listSeqRef.current === initialListSeq) {
-            setConversations(convList);
-          }
-          setIsWakingBackend(false);
+          setWakingBackend(false);
           setWakeAttempt(0);
           setWakeFailed(false);
+          setErrorMessage(null);
+          if (searchQueryRef.current !== bootSearchQuery) {
+            void refreshConversations(searchQueryRef.current);
+          } else if (listSeqRef.current === initialListSeq) {
+            setConversations(convList);
+          }
           return;
         } catch (err) {
           if (!active || (err instanceof DOMException && err.name === "AbortError")) {
@@ -173,16 +186,16 @@ export function useChatSession() {
           if (isTransientWakeupError(err)) {
             clearSlowTimer();
             if (attempt < WAKE_RETRY_DELAYS_MS.length) {
-              setIsWakingBackend(true);
+              setWakingBackend(true);
               continue;
             }
-            setIsWakingBackend(false);
+            setWakingBackend(false);
             setWakeFailed(true);
             return;
           }
 
           clearSlowTimer();
-          setIsWakingBackend(false);
+          setWakingBackend(false);
           setErrorMessage(
             err instanceof Error ? err.message : "Impossible de contacter le serveur."
           );
@@ -198,14 +211,18 @@ export function useChatSession() {
       clearSlowTimer();
       bootController.abort();
     };
-  }, [bootGeneration]);
+  }, [bootGeneration, refreshConversations]);
 
   useEffect(() => {
     if (isFirstSearchEffectRef.current) {
       isFirstSearchEffectRef.current = false;
       return;
     }
+    if (isWakingBackendRef.current) {
+      return;
+    }
     const timer = window.setTimeout(() => {
+      if (isWakingBackendRef.current) return;
       void refreshConversations(searchQuery);
     }, 180);
     return () => window.clearTimeout(timer);
