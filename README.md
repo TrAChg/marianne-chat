@@ -1,5 +1,7 @@
 # Marianne Chat
 
+**Live Demo:** [marianne-chat.vercel.app](https://marianne-chat.vercel.app/) — zero login required (backend hosted on Render Free Tier; first request after idle may take ~30–60s to wake up).
+
 A public-ready, portfolio-grade AI chatbot web application featuring a strictly **100% pure black-and-white borderless French institutional (DSFR-inspired)** interface, powered by **FastAPI**, **React 19 + Vite + TypeScript + Tailwind CSS**, and the **Google AI Studio Free Tier** with automatic multi-model fallback.
 
 Designed so anyone (including recruiters testing directly from a CV link) can open the app and chat immediately with **zero login or account creation**, while maintaining per-visitor conversation isolation and IP-based quota protection.
