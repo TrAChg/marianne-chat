@@ -1,6 +1,8 @@
-import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import { ArchitectureDrawer } from "../components/ArchitectureDrawer";
 import { Composer } from "../components/Composer";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { MessageItem } from "../components/MessageItem";
@@ -8,6 +10,12 @@ import { Sidebar } from "../components/Sidebar";
 import { TopBar } from "../components/TopBar";
 import { useChatSession } from "../hooks/useChatSession";
 import { resetClientIdCache } from "../lib/clientId";
+import {
+  buildConversationMarkdown,
+  downloadConversationMarkdown,
+  slugifyTitle,
+} from "../lib/exportConversation";
+import { THEME_STORAGE_KEY } from "../lib/theme";
 import type { AttachmentItem, ModelsCatalog, Persona } from "../types/chat";
 
 function createSseStream(chunks: string[]): ReadableStream<Uint8Array> {
@@ -282,6 +290,8 @@ describe("useChatSession streaming hook", () => {
     expect(result.current.messages[0].content).toBe("Bonjour !");
     expect(result.current.messages[1].content).toBe("Bonjour Marianne.");
     expect(result.current.messages[1].model_used).toBe("gemma-4-31b-it");
+    expect(typeof result.current.messages[1].ttft_ms).toBe("number");
+    expect(result.current.messages[1].ttft_ms).toBeGreaterThanOrEqual(0);
     expect(result.current.fallbackNotice).toEqual({
       modelUsed: "gemma-4-31b-it",
       fallbackFrom: "gemini-3.5-flash-lite",
@@ -1020,5 +1030,400 @@ describe("MessageItem and Sidebar interactions", () => {
 
     await user.click(screen.getByRole("button", { name: "Supprimer Archive ancienne" }));
     expect(onDelete).toHaveBeenCalledWith("c-old");
+  });
+
+  it("displays discreet model, fallback, and TTFT telemetry under assistant messages", () => {
+    render(
+      <div>
+        <MessageItem
+          message={{
+            id: "a-normal",
+            conversation_id: "c-1",
+            role: "assistant",
+            content: "Réponse directe",
+            model_used: "gemini-3.5-flash-lite",
+            ttft_ms: 420,
+            created_at: new Date().toISOString(),
+            attachments: [],
+          }}
+          isStreamingGlobal={false}
+          onEditUserMessage={vi.fn()}
+          onRegenerateAssistant={vi.fn()}
+        />
+        <MessageItem
+          message={{
+            id: "a-fallback",
+            conversation_id: "c-1",
+            role: "assistant",
+            content: "Réponse en repli",
+            model_used: "gemma-4-31b-it",
+            fallback_from: "gemini-3.5-flash-lite",
+            ttft_ms: 610,
+            created_at: new Date().toISOString(),
+            attachments: [],
+          }}
+          isStreamingGlobal={false}
+          onEditUserMessage={vi.fn()}
+          onRegenerateAssistant={vi.fn()}
+        />
+      </div>
+    );
+
+    const telemetryItems = screen.getAllByTestId("assistant-telemetry");
+    expect(telemetryItems[0]).toHaveTextContent("gemini-3.5-flash-lite · 420 ms");
+    expect(telemetryItems[1]).toHaveTextContent("fallback → gemma-4-31b-it · 610 ms");
+  });
+});
+
+describe("Conversation export helpers and TopBar export triggers", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("slugifies French titles and builds clean Markdown transcripts", () => {
+    expect(slugifyTitle("Note de synthèse — IA & État (2026) !")).toBe(
+      "note-de-synthese-ia-etat-2026"
+    );
+    expect(slugifyTitle("   ")).toBe("conversation");
+
+    const exportedAt = new Date("2026-06-15T10:30:00.000Z");
+    const markdown = buildConversationMarkdown({
+      title: "Synthèse Architecture",
+      personaName: "Ingénieur IA & Code",
+      modelId: "auto",
+      exportedAt,
+      messages: [
+        {
+          id: "u-1",
+          conversation_id: "c-1",
+          role: "user",
+          content: "Peux-tu résumer le pipeline SSE ?",
+          created_at: "2026-06-15T10:29:00.000Z",
+          attachments: [
+            {
+              id: "att-1",
+              filename: "architecture.pdf",
+              mime_type: "application/pdf",
+              size_bytes: 2048,
+              is_image: false,
+              has_extracted_text: true,
+              created_at: "2026-06-15T10:29:00.000Z",
+            },
+          ],
+        },
+        {
+          id: "a-1",
+          conversation_id: "c-1",
+          role: "assistant",
+          content: "Le backend FastAPI diffuse les jetons en SSE.",
+          model_used: "gemma-4-31b-it",
+          fallback_from: "gemini-3.5-flash-lite",
+          ttft_ms: 480,
+          created_at: "2026-06-15T10:29:02.000Z",
+          attachments: [],
+        },
+      ],
+    });
+
+    expect(markdown).toContain("# Synthèse Architecture");
+    expect(markdown).toContain("**Persona** : Ingénieur IA & Code");
+    expect(markdown).toContain("2026-06-15 10:30:00 UTC");
+    expect(markdown).toContain("`architecture.pdf` (2.0 KB)");
+    expect(markdown).toContain("## Marianne (fallback → gemma-4-31b-it · 480 ms)");
+    expect(markdown).toContain("Le backend FastAPI diffuse les jetons en SSE.");
+  });
+
+  it("downloads a .md blob with slugified filename and wires TopBar export & print buttons", async () => {
+    const user = userEvent.setup();
+    const createObjectURL = vi.fn(() => "blob:mock-url");
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, "revokeObjectURL", { value: revokeObjectURL, configurable: true });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    const filename = downloadConversationMarkdown({
+      title: "Compte-rendu Réunion",
+      messages: [
+        {
+          id: "u-1",
+          conversation_id: "c-1",
+          role: "user",
+          content: "Bonjour",
+          created_at: "2026-06-15T10:29:00.000Z",
+          attachments: [],
+        },
+      ],
+    });
+
+    expect(filename).toBe("compte-rendu-reunion.md");
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock-url");
+
+    const onExportMarkdown = vi.fn();
+    const onPrint = vi.fn();
+    render(
+      <TopBar
+        isSidebarOpen={true}
+        onOpenSidebar={vi.fn()}
+        modelsCatalog={SAMPLE_MODELS}
+        personas={SAMPLE_PERSONAS}
+        selectedModelId="auto"
+        selectedPersonaId="general"
+        customSystemPrompt=""
+        fallbackNotice={null}
+        onSelectModel={vi.fn()}
+        onSelectPersona={vi.fn()}
+        onSaveSystemPrompt={vi.fn()}
+        canExport={true}
+        onExportMarkdown={onExportMarkdown}
+        onPrint={onPrint}
+      />
+    );
+
+    await user.click(screen.getByRole("button", { name: "Exporter en Markdown" }));
+    expect(onExportMarkdown).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Imprimer ou enregistrer en PDF" }));
+    expect(onPrint).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and cold-start recovery", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    document.documentElement.removeAttribute("data-theme");
+    resetClientIdCache();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(window, "matchMedia");
+  });
+
+  function mockHealthyBackend() {
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/health")) {
+        return new Response(
+          JSON.stringify({ status: "ok", service: "marianne-chat", api_key_configured: true }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.includes("/api/conversations")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+  }
+
+  it("toggles monochrome Light/Dark theme, persists to localStorage, and respects prefers-color-scheme", async () => {
+    const user = userEvent.setup();
+    mockHealthyBackend();
+
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query === "(prefers-color-scheme: dark)",
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    const firstRender = render(<App />);
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    });
+
+    const toLightBtn = screen.getByRole("button", { name: "Activer le thème clair" });
+    expect(toLightBtn).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(toLightBtn);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
+
+    firstRender.unmount();
+
+    render(<App />);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    await user.click(screen.getByRole("button", { name: "Activer le thème sombre" }));
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
+  });
+
+  it("opens collapsed sidebar and focuses search on Ctrl/Cmd+K, and closes Architecture & Prompt drawers on Esc", async () => {
+    const user = userEvent.setup();
+    mockHealthyBackend();
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Architecture" })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Replier la barre latérale" }));
+    expect(screen.queryByLabelText("Rechercher dans les conversations")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const searchInput = await screen.findByLabelText("Rechercher dans les conversations");
+    expect(searchInput).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Architecture" }));
+    const dialog = screen.getByRole("dialog", { name: /À propos & Architecture/i });
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Voir le code source sur GitHub/i })).toHaveAttribute(
+      "href",
+      "https://github.com/TrAChg/marianne-chat"
+    );
+    expect(dialog).toHaveTextContent("gemini-3.5-flash-lite → gemini-3.1-flash-lite");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: /À propos & Architecture/i })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Prompt système/i }));
+    expect(screen.getByLabelText("Prompt système personnalisé")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByLabelText("Prompt système personnalisé")).not.toBeInTheDocument();
+  });
+
+  it("renders ArchitectureDrawer standalone and closes on close button click", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    render(
+      <ArchitectureDrawer
+        isOpen={true}
+        onClose={onClose}
+        modelsCatalog={SAMPLE_MODELS}
+      />
+    );
+
+    expect(screen.getByRole("dialog", { name: /À propos & Architecture/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Fermer le panneau Architecture" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows wake-up banner on transient 503 cold start and recovers automatically without raw errors", async () => {
+    let healthCalls = 0;
+    let allowRecovery = false;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/health")) {
+        healthCalls += 1;
+        if (!allowRecovery) {
+          return new Response("Service Unavailable", { status: 503 });
+        }
+        return new Response(
+          JSON.stringify({ status: "ok", service: "marianne-chat", api_key_configured: true }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/models")) {
+        if (!allowRecovery) {
+          return new Response("Service Unavailable", { status: 503 });
+        }
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        if (!allowRecovery) {
+          return new Response("Service Unavailable", { status: 503 });
+        }
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.includes("/api/conversations")) {
+        if (!allowRecovery) {
+          return new Response("Service Unavailable", { status: 503 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({ wakeSlowThresholdMs: 50, wakeRetryDelaysMs: [40, 40, 40, 40] })
+    );
+
+    await waitFor(() => {
+      expect(result.current.isWakingBackend).toBe(true);
+    });
+    expect(result.current.errorMessage).toBeNull();
+
+    allowRecovery = true;
+
+    await waitFor(() => {
+      expect(result.current.isWakingBackend).toBe(false);
+      expect(result.current.personas).toHaveLength(2);
+    });
+    expect(result.current.errorMessage).toBeNull();
+    expect(healthCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it("displays the calm wake-up banner in App when backend cold-starts slowly and clears it on recovery", async () => {
+    let resolveHealth!: (res: Response) => void;
+    let resolveModels!: (res: Response) => void;
+    let resolvePersonas!: (res: Response) => void;
+    let resolveConvs!: (res: Response) => void;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/health")) {
+        return await new Promise<Response>((resolve) => {
+          resolveHealth = resolve;
+        });
+      }
+      if (url.endsWith("/api/models")) {
+        return await new Promise<Response>((resolve) => {
+          resolveModels = resolve;
+        });
+      }
+      if (url.endsWith("/api/personas")) {
+        return await new Promise<Response>((resolve) => {
+          resolvePersonas = resolve;
+        });
+      }
+      if (url.includes("/api/conversations")) {
+        return await new Promise<Response>((resolve) => {
+          resolveConvs = resolve;
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    vi.useFakeTimers();
+    render(<App />);
+
+    expect(screen.queryByText(/Réveil du serveur/i)).not.toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(1600);
+    });
+
+    expect(screen.getByText(/Réveil du serveur/i)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveHealth(
+        new Response(JSON.stringify({ status: "ok", service: "marianne-chat" }), { status: 200 })
+      );
+      resolveModels(new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 }));
+      resolvePersonas(new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 }));
+      resolveConvs(new Response(JSON.stringify([]), { status: 200 }));
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText(/Réveil du serveur/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

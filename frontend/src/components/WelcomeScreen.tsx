@@ -42,11 +42,11 @@ export function WelcomeScreen({ onSelectPrompt }: WelcomeScreenProps) {
       className="mx-auto flex w-full max-w-[760px] flex-1 flex-col justify-center px-4 sm:px-6 py-12"
     >
       <div className="mb-10">
-        <div className="mb-4 h-[3px] w-8 bg-[#000000]" aria-hidden="true" />
-        <h1 className="m-0 text-3xl sm:text-4xl font-bold tracking-tight text-[#000000]">
+        <div className="mb-4 h-[3px] w-8 bg-[var(--mc-ink-strong)]" aria-hidden="true" />
+        <h1 className="m-0 text-3xl sm:text-4xl font-bold tracking-tight text-[var(--mc-ink-strong)]">
           Marianne Chat
         </h1>
-        <p className="mt-3 max-w-xl text-sm sm:text-[0.96875rem] leading-relaxed text-[#555555]">
+        <p className="mt-3 max-w-xl text-sm sm:text-[0.96875rem] leading-relaxed text-[var(--mc-ink-muted)]">
           Assistant conversationnel monochrome sans compte, propulsé par Google AI Studio avec
           bascule automatique multi-modèles et analyse multimodale.
         </p>
@@ -58,10 +58,12 @@ export function WelcomeScreen({ onSelectPrompt }: WelcomeScreenProps) {
             key={item.title}
             type="button"
             onClick={() => onSelectPrompt(item.prompt)}
-            className="flex flex-col items-start rounded-[2px] bg-[#F6F6F6] p-4 text-left hover:bg-[#EEEEEE] transition-colors cursor-pointer"
+            className="flex flex-col items-start rounded-[2px] bg-[var(--mc-surface)] p-4 text-left hover:bg-[var(--mc-surface-strong)] transition-colors cursor-pointer"
           >
-            <span className="text-sm font-bold text-[#161616]">{item.title}</span>
-            <span className="mt-1 text-xs leading-relaxed text-[#555555]">{item.subtitle}</span>
+            <span className="text-sm font-bold text-[var(--mc-ink)]">{item.title}</span>
+            <span className="mt-1 text-xs leading-relaxed text-[var(--mc-ink-muted)]">
+              {item.subtitle}
+            </span>
           </button>
         ))}
       </div>

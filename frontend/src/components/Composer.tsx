@@ -69,7 +69,7 @@ export function Composer({
   const canSend = Boolean(text.trim()) && !isUploading && !isStreaming;
 
   return (
-    <div className="w-full bg-[#FFFFFF] px-4 sm:px-6 pt-2 pb-4">
+    <div className="mc-no-print w-full bg-[var(--mc-canvas)] px-4 sm:px-6 pt-2 pb-4">
       <div className="mx-auto w-full max-w-[760px]">
         <div
           onDragOver={handleDragOver}
@@ -77,8 +77,8 @@ export function Composer({
           onDrop={handleDrop}
           className={`rounded-[2px] transition-colors ${
             isDragging
-              ? "bg-[#EEEEEE] border-l-[3px] border-l-[#000000]"
-              : "bg-[#F6F6F6]"
+              ? "bg-[var(--mc-surface-strong)] border-l-[3px] border-l-[var(--mc-ink-strong)]"
+              : "bg-[var(--mc-surface)]"
           } px-3.5 py-3`}
         >
           {attachments.length > 0 && (
@@ -86,7 +86,7 @@ export function Composer({
               {attachments.map((att) => (
                 <span
                   key={att.id}
-                  className="inline-flex items-center gap-1.5 rounded-[2px] bg-[#EEEEEE] pl-2.5 pr-1.5 py-1 text-xs text-[#161616]"
+                  className="inline-flex items-center gap-1.5 rounded-[2px] bg-[var(--mc-surface-strong)] pl-2.5 pr-1.5 py-1 text-xs text-[var(--mc-ink)]"
                 >
                   {att.is_image ? (
                     <ImageIcon className="h-3.5 w-3.5 shrink-0" />
@@ -94,12 +94,14 @@ export function Composer({
                     <FileText className="h-3.5 w-3.5 shrink-0" />
                   )}
                   <span className="max-w-[180px] truncate font-medium">{att.filename}</span>
-                  <span className="text-[#555555]">{formatFileSize(att.size_bytes)}</span>
+                  <span className="text-[var(--mc-ink-muted)]">
+                    {formatFileSize(att.size_bytes)}
+                  </span>
                   <button
                     type="button"
                     onClick={() => onRemoveAttachment(att.id)}
                     aria-label={`Retirer ${att.filename}`}
-                    className="ml-0.5 inline-flex h-5 w-5 items-center justify-center rounded-[2px] text-[#555555] hover:bg-[#E5E5E5] hover:text-[#000000] cursor-pointer"
+                    className="ml-0.5 inline-flex h-5 w-5 items-center justify-center rounded-[2px] text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-active)] hover:text-[var(--mc-ink-strong)] cursor-pointer"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -129,7 +131,7 @@ export function Composer({
               disabled={isUploading || isStreaming}
               aria-label="Joindre un fichier"
               title="Joindre une image (PNG, JPEG, WEBP) ou un document (PDF, TXT, MD)"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] text-[#161616] hover:bg-[#EEEEEE] disabled:opacity-40 transition-colors cursor-pointer"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)] disabled:opacity-40 transition-colors cursor-pointer"
             >
               <Paperclip className="h-4 w-4" />
             </button>
@@ -146,7 +148,7 @@ export function Composer({
                   : "Écrivez votre message ou déposez un PDF / une image…"
               }
               aria-label="Message à envoyer"
-              className="max-h-[220px] min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-[0.96875rem] leading-relaxed text-[#161616] placeholder:text-[#666666] border-0 focus:outline-none"
+              className="max-h-[220px] min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-[0.96875rem] leading-relaxed text-[var(--mc-ink)] placeholder:text-[var(--mc-ink-subtle)] border-0 focus:outline-none"
             />
 
             {isStreaming ? (
@@ -154,7 +156,7 @@ export function Composer({
                 type="button"
                 onClick={onStop}
                 aria-label="Arrêter la génération"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[2px] bg-[#000000] px-3 text-xs font-medium text-[#FFFFFF] hover:bg-[#2A2A2A] transition-colors cursor-pointer"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[2px] bg-[var(--mc-action-bg)] px-3 text-xs font-medium text-[var(--mc-action-ink)] hover:bg-[var(--mc-action-hover)] transition-colors cursor-pointer"
               >
                 <Square className="h-3.5 w-3.5 fill-current" />
                 <span>Arrêter</span>
@@ -165,7 +167,7 @@ export function Composer({
                 onClick={submit}
                 disabled={!canSend}
                 aria-label="Envoyer le message"
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] bg-[#000000] text-[#FFFFFF] hover:bg-[#2A2A2A] disabled:bg-[#D4D4D4] disabled:text-[#666666] transition-colors cursor-pointer disabled:cursor-not-allowed"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] bg-[var(--mc-action-bg)] text-[var(--mc-action-ink)] hover:bg-[var(--mc-action-hover)] disabled:bg-[var(--mc-disabled-bg)] disabled:text-[var(--mc-disabled-ink)] transition-colors cursor-pointer disabled:cursor-not-allowed"
               >
                 <ArrowUp className="h-4 w-4" />
               </button>
@@ -173,7 +175,7 @@ export function Composer({
           </div>
         </div>
 
-        <p className="mt-2 text-center text-[11px] text-[#666666]">
+        <p className="mt-2 text-center text-[11px] text-[var(--mc-ink-subtle)]">
           Session anonyme sans compte · Entrée pour envoyer, Maj+Entrée pour un retour à la ligne ·
           Images &amp; PDF (max 10 Mo)
         </p>

@@ -1,5 +1,5 @@
 import { Check, PanelLeftClose, Pencil, Plus, Search, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { type RefObject, useState } from "react";
 import { groupConversationsByDate } from "../lib/dates";
 import type { ConversationSummary } from "../types/chat";
 
@@ -8,6 +8,7 @@ interface SidebarProps {
   conversations: ConversationSummary[];
   activeConversationId: string | null;
   searchQuery: string;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
   onSearchChange: (q: string) => void;
   onNewChat: () => void;
   onSelectConversation: (id: string) => void;
@@ -21,6 +22,7 @@ export function Sidebar({
   conversations,
   activeConversationId,
   searchQuery,
+  searchInputRef,
   onSearchChange,
   onNewChat,
   onSelectConversation,
@@ -46,18 +48,20 @@ export function Sidebar({
   return (
     <aside
       aria-label="Historique des conversations"
-      className="fixed inset-y-0 left-0 z-30 flex w-72 shrink-0 flex-col bg-[#F6F6F6] md:static md:z-auto"
+      className="mc-no-print fixed inset-y-0 left-0 z-30 flex w-72 shrink-0 flex-col bg-[var(--mc-surface)] md:static md:z-auto"
     >
       <div className="flex items-center justify-between px-4 pt-4 pb-3">
         <div className="flex items-center gap-2.5">
-          <span className="inline-block h-4 w-1 bg-[#000000]" aria-hidden="true" />
-          <span className="text-sm font-bold tracking-tight text-[#000000]">Marianne Chat</span>
+          <span className="inline-block h-4 w-1 bg-[var(--mc-ink-strong)]" aria-hidden="true" />
+          <span className="text-sm font-bold tracking-tight text-[var(--mc-ink-strong)]">
+            Marianne Chat
+          </span>
         </div>
         <button
           type="button"
           onClick={onClose}
           aria-label="Replier la barre latérale"
-          className="inline-flex h-8 w-8 items-center justify-center rounded-[2px] text-[#161616] hover:bg-[#EEEEEE] transition-colors cursor-pointer"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-[2px] text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)] transition-colors cursor-pointer"
         >
           <PanelLeftClose className="h-4 w-4" />
         </button>
@@ -67,47 +71,55 @@ export function Sidebar({
         <button
           type="button"
           onClick={onNewChat}
-          className="flex w-full items-center justify-center gap-2 rounded-[2px] bg-[#000000] px-3.5 py-2.5 text-sm font-medium text-[#FFFFFF] hover:bg-[#2A2A2A] transition-colors cursor-pointer"
+          className="flex w-full items-center justify-center gap-2 rounded-[2px] bg-[var(--mc-action-bg)] px-3.5 py-2.5 text-sm font-medium text-[var(--mc-action-ink)] hover:bg-[var(--mc-action-hover)] transition-colors cursor-pointer"
         >
           <Plus className="h-4 w-4" />
           <span>Nouvelle conversation</span>
         </button>
 
-        <div className="relative flex items-center bg-[#FFFFFF] rounded-[2px]">
+        <div className="relative flex items-center rounded-[2px] bg-[var(--mc-canvas)]">
           <Search
-            className="pointer-events-none ml-3 h-3.5 w-3.5 shrink-0 text-[#555555]"
+            className="pointer-events-none ml-3 h-3.5 w-3.5 shrink-0 text-[var(--mc-ink-muted)]"
             aria-hidden="true"
           />
           <input
+            ref={searchInputRef}
             type="search"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Rechercher…"
             aria-label="Rechercher dans les conversations"
-            className="w-full bg-transparent px-2.5 py-2 text-xs text-[#161616] placeholder:text-[#666666] border-0 focus:outline-none"
+            className="w-full bg-transparent px-2.5 py-2 text-xs text-[var(--mc-ink)] placeholder:text-[var(--mc-ink-subtle)] border-0 focus:outline-none"
           />
-          {searchQuery && (
+          {searchQuery ? (
             <button
               type="button"
               onClick={() => onSearchChange("")}
               aria-label="Effacer la recherche"
-              className="mr-1.5 inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-[#555555] hover:bg-[#EEEEEE] hover:text-[#000000] cursor-pointer"
+              className="mr-1.5 inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-strong)] hover:text-[var(--mc-ink-strong)] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>
+          ) : (
+            <kbd
+              aria-hidden="true"
+              className="mr-2 hidden sm:inline-block shrink-0 rounded-[2px] bg-[var(--mc-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--mc-ink-muted)]"
+            >
+              Ctrl K
+            </kbd>
           )}
         </div>
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 pb-4 space-y-5">
         {groups.length === 0 ? (
-          <p className="px-2 py-6 text-xs text-[#666666]">
+          <p className="px-2 py-6 text-xs text-[var(--mc-ink-subtle)]">
             {searchQuery ? "Aucune conversation trouvée." : "Aucune conversation pour le moment."}
           </p>
         ) : (
           groups.map((group) => (
             <div key={group.label}>
-              <h2 className="mb-1.5 px-2 text-[11px] font-bold uppercase tracking-wider text-[#555555]">
+              <h2 className="mb-1.5 px-2 text-[11px] font-bold uppercase tracking-wider text-[var(--mc-ink-muted)]">
                 {group.label}
               </h2>
               <ul className="space-y-0.5 list-none m-0 p-0">
@@ -117,24 +129,30 @@ export function Sidebar({
 
                   if (isEditing) {
                     return (
-                      <li key={conv.id} className="flex items-center gap-1 rounded-[2px] bg-[#FFFFFF] px-2 py-1.5">
+                      <li
+                        key={conv.id}
+                        className="flex items-center gap-1 rounded-[2px] bg-[var(--mc-canvas)] px-2 py-1.5"
+                      >
                         <input
                           type="text"
                           value={editTitle}
                           onChange={(e) => setEditTitle(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === "Enter") commitRename(conv.id);
-                            if (e.key === "Escape") setEditingId(null);
+                            if (e.key === "Escape") {
+                              e.stopPropagation();
+                              setEditingId(null);
+                            }
                           }}
                           autoFocus
                           aria-label="Nouveau titre de la conversation"
-                          className="min-w-0 flex-1 bg-transparent text-xs text-[#161616] border-0 focus:outline-none"
+                          className="min-w-0 flex-1 bg-transparent text-xs text-[var(--mc-ink)] border-0 focus:outline-none"
                         />
                         <button
                           type="button"
                           onClick={() => commitRename(conv.id)}
                           aria-label="Valider le titre"
-                          className="inline-flex h-6 w-6 items-center justify-center rounded-[2px] bg-[#000000] text-[#FFFFFF] cursor-pointer"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-[2px] bg-[var(--mc-action-bg)] text-[var(--mc-action-ink)] cursor-pointer"
                         >
                           <Check className="h-3 w-3" />
                         </button>
@@ -142,7 +160,7 @@ export function Sidebar({
                           type="button"
                           onClick={() => setEditingId(null)}
                           aria-label="Annuler le renommage"
-                          className="inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-[#555555] hover:bg-[#EEEEEE] cursor-pointer"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-strong)] cursor-pointer"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -155,8 +173,8 @@ export function Sidebar({
                       key={conv.id}
                       className={`group flex items-center rounded-[2px] transition-colors ${
                         isActive
-                          ? "bg-[#000000] text-[#FFFFFF]"
-                          : "text-[#161616] hover:bg-[#EEEEEE]"
+                          ? "bg-[var(--mc-action-bg)] text-[var(--mc-action-ink)]"
+                          : "text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)]"
                       }`}
                     >
                       <button
@@ -183,8 +201,8 @@ export function Sidebar({
                           aria-label={`Renommer ${conv.title}`}
                           className={`inline-flex h-6 w-6 items-center justify-center rounded-[2px] cursor-pointer ${
                             isActive
-                              ? "text-[#FFFFFF] hover:bg-[#2A2A2A]"
-                              : "text-[#555555] hover:bg-[#E5E5E5] hover:text-[#000000]"
+                              ? "text-[var(--mc-action-ink)] hover:bg-[var(--mc-action-hover)]"
+                              : "text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-active)] hover:text-[var(--mc-ink-strong)]"
                           }`}
                         >
                           <Pencil className="h-3 w-3" />
@@ -195,8 +213,8 @@ export function Sidebar({
                           aria-label={`Supprimer ${conv.title}`}
                           className={`inline-flex h-6 w-6 items-center justify-center rounded-[2px] cursor-pointer ${
                             isActive
-                              ? "text-[#FFFFFF] hover:bg-[#2A2A2A]"
-                              : "text-[#555555] hover:bg-[#E5E5E5] hover:text-[#000000]"
+                              ? "text-[var(--mc-action-ink)] hover:bg-[var(--mc-action-hover)]"
+                              : "text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-active)] hover:text-[var(--mc-ink-strong)]"
                           }`}
                         >
                           <Trash2 className="h-3 w-3" />

@@ -5,8 +5,10 @@ import {
   deleteConversation,
   fetchConversation,
   fetchConversations,
+  fetchHealth,
   fetchModels,
   fetchPersonas,
+  isTransientWakeupError,
   regenerateConversationMessage,
   streamConversationMessage,
   updateConversation,
@@ -28,7 +30,47 @@ function formatApiError(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
-export function useChatSession() {
+export interface UseChatSessionOptions {
+  wakeSlowThresholdMs?: number;
+  wakeRetryDelaysMs?: number[];
+}
+
+const DEFAULT_WAKE_SLOW_THRESHOLD_MS = 1500;
+const DEFAULT_WAKE_RETRY_DELAYS_MS = [1500, 2500, 4000, 6000, 8000, 8000];
+
+function waitWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function probeHealthAllowing404(signal: AbortSignal): Promise<void> {
+  try {
+    await fetchHealth(signal);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      return;
+    }
+    throw err;
+  }
+}
+
+export function useChatSession(options?: UseChatSessionOptions) {
+  const wakeSlowThresholdMs = options?.wakeSlowThresholdMs ?? DEFAULT_WAKE_SLOW_THRESHOLD_MS;
+  const wakeRetryDelaysMs = options?.wakeRetryDelaysMs ?? DEFAULT_WAKE_RETRY_DELAYS_MS;
+
   const [modelsCatalog, setModelsCatalog] = useState<ModelsCatalog | null>(null);
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -42,12 +84,19 @@ export function useChatSession() {
   const [isUploading, setIsUploading] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isLoadingConversation, setIsLoadingConversation] = useState(false);
+  const [isWakingBackend, setIsWakingBackend] = useState(false);
+  const [wakeAttempt, setWakeAttempt] = useState(0);
+  const [wakeFailed, setWakeFailed] = useState(false);
+  const [bootGeneration, setBootGeneration] = useState(0);
   const [fallbackNotice, setFallbackNotice] = useState<FallbackNotice | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const isStreamingRef = useRef(false);
   const loadAbortControllerRef = useRef<AbortController | null>(null);
+  const isFirstSearchEffectRef = useRef(true);
+  const wakeRetryDelaysRef = useRef(wakeRetryDelaysMs);
+  wakeRetryDelaysRef.current = wakeRetryDelaysMs;
   const loadSeqRef = useRef(0);
   const streamSeqRef = useRef(0);
   const listSeqRef = useRef(0);
@@ -70,31 +119,114 @@ export function useChatSession() {
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const initialListSeq = ++listSeqRef.current;
-    Promise.all([fetchModels(), fetchPersonas(), fetchConversations()])
-      .then(([catalog, personaList, convList]) => {
-        if (!active) return;
-        setModelsCatalog(catalog);
-        setPersonas(personaList);
-        if (listSeqRef.current === initialListSeq) {
-          setConversations(convList);
-        }
-      })
-      .catch((err) => {
-        if (!active) return;
-        setErrorMessage(
-          err instanceof Error ? err.message : "Impossible de contacter le serveur."
-        );
-      });
-
-    return () => {
-      active = false;
-    };
+  const retryBackendBoot = useCallback(() => {
+    setWakeFailed(false);
+    setErrorMessage(null);
+    setBootGeneration((gen) => gen + 1);
   }, []);
 
   useEffect(() => {
+    let active = true;
+    const bootController = new AbortController();
+    const retryDelays = wakeRetryDelaysRef.current;
+    let slowTimer: number | null = window.setTimeout(() => {
+      if (active) {
+        setIsWakingBackend(true);
+      }
+    }, wakeSlowThresholdMs);
+
+    const clearSlowTimer = () => {
+      if (slowTimer !== null) {
+        window.clearTimeout(slowTimer);
+        slowTimer = null;
+      }
+    };
+
+    const runBoot = async () => {
+      setWakeFailed(false);
+      setWakeAttempt(0);
+
+      for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+        if (!active || bootController.signal.aborted) return;
+
+        if (attempt > 0) {
+          setIsWakingBackend(true);
+          setWakeAttempt(attempt);
+          try {
+            await waitWithSignal(retryDelays[attempt - 1], bootController.signal);
+          } catch {
+            return;
+          }
+        }
+
+        if (!active || bootController.signal.aborted) return;
+        const initialListSeq = ++listSeqRef.current;
+
+        try {
+          if (attempt > 0) {
+            await probeHealthAllowing404(bootController.signal);
+          }
+
+          const [, catalog, personaList, convList] = await Promise.all([
+            attempt === 0
+              ? probeHealthAllowing404(bootController.signal)
+              : Promise.resolve(),
+            fetchModels(bootController.signal),
+            fetchPersonas(bootController.signal),
+            fetchConversations(undefined, bootController.signal),
+          ]);
+
+          if (!active) return;
+          clearSlowTimer();
+          setModelsCatalog(catalog);
+          setPersonas(personaList);
+          if (listSeqRef.current === initialListSeq) {
+            setConversations(convList);
+          }
+          setIsWakingBackend(false);
+          setWakeAttempt(0);
+          setWakeFailed(false);
+          return;
+        } catch (err) {
+          if (!active || (err instanceof DOMException && err.name === "AbortError")) {
+            return;
+          }
+
+          if (isTransientWakeupError(err)) {
+            clearSlowTimer();
+            if (attempt < retryDelays.length) {
+              setIsWakingBackend(true);
+              continue;
+            }
+            setIsWakingBackend(false);
+            setWakeFailed(true);
+            return;
+          }
+
+          clearSlowTimer();
+          setIsWakingBackend(false);
+          setErrorMessage(
+            err instanceof Error ? err.message : "Impossible de contacter le serveur."
+          );
+          return;
+        }
+      }
+    };
+
+    void runBoot();
+
+    return () => {
+      active = false;
+      clearSlowTimer();
+      bootController.abort();
+    };
+  }, [bootGeneration, wakeSlowThresholdMs]);
+
+  useEffect(() => {
+    if (isFirstSearchEffectRef.current) {
+      isFirstSearchEffectRef.current = false;
+      return;
+    }
     const timer = window.setTimeout(() => {
       void refreshConversations(searchQuery);
     }, 180);
@@ -411,6 +543,8 @@ export function useChatSession() {
 
         currentAssistantId = tempAssistantId;
         currentUserId = tempUserId;
+        const streamStartedAt = performance.now();
+        let firstTokenRecorded = false;
 
         await streamConversationMessage(
           conversationId,
@@ -460,9 +594,20 @@ export function useChatSession() {
             },
             onToken: ({ text }) => {
               if (!isCurrentStream()) return;
+              let measuredTtft: number | undefined;
+              if (!firstTokenRecorded && text.length > 0) {
+                firstTokenRecorded = true;
+                measuredTtft = Math.max(0, Math.round(performance.now() - streamStartedAt));
+              }
               setMessages((prev) =>
                 prev.map((m) =>
-                  m.id === currentAssistantId ? { ...m, content: m.content + text } : m
+                  m.id === currentAssistantId
+                    ? {
+                        ...m,
+                        content: m.content + text,
+                        ...(measuredTtft !== undefined ? { ttft_ms: measuredTtft } : {}),
+                      }
+                    : m
                 )
               );
             },
@@ -622,6 +767,8 @@ export function useChatSession() {
       let responseOpened = false;
       let hasStreamStarted = false;
       let receivedTerminalEvent = false;
+      const streamStartedAt = performance.now();
+      let firstTokenRecorded = false;
 
       try {
         await regenerateConversationMessage(
@@ -662,9 +809,20 @@ export function useChatSession() {
             },
             onToken: ({ text }) => {
               if (!isCurrentStream()) return;
+              let measuredTtft: number | undefined;
+              if (!firstTokenRecorded && text.length > 0) {
+                firstTokenRecorded = true;
+                measuredTtft = Math.max(0, Math.round(performance.now() - streamStartedAt));
+              }
               setMessages((prev) =>
                 prev.map((m) =>
-                  m.id === currentAssistantId ? { ...m, content: m.content + text } : m
+                  m.id === currentAssistantId
+                    ? {
+                        ...m,
+                        content: m.content + text,
+                        ...(measuredTtft !== undefined ? { ttft_ms: measuredTtft } : {}),
+                      }
+                    : m
                 )
               );
             },
@@ -783,6 +941,11 @@ export function useChatSession() {
     isUploading,
     isStreaming,
     isLoadingConversation,
+    isWakingBackend,
+    wakeAttempt,
+    wakeMaxAttempts: wakeRetryDelaysMs.length,
+    wakeFailed,
+    retryBackendBoot,
     fallbackNotice,
     errorMessage,
     dismissError: () => setErrorMessage(null),
