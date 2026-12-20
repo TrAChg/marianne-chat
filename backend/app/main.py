@@ -1,0 +1,70 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.routes import chat, conversations, files, meta
+from app.core.config import Settings, get_settings
+from app.core.rate_limit import SlidingWindowRateLimiter
+from app.db.database import DatabaseManager
+from app.services.file_processor import FileProcessor
+from app.services.llm_client import LLMService
+
+
+def create_app(
+    *,
+    settings: Settings | None = None,
+    llm_service: LLMService | None = None,
+    rate_limiter: SlidingWindowRateLimiter | None = None,
+) -> FastAPI:
+    app_settings = settings or get_settings()
+    db_manager = DatabaseManager(app_settings.DATABASE_URL)
+    file_processor = FileProcessor(
+        upload_dir=app_settings.UPLOAD_DIR,
+        max_upload_bytes=app_settings.max_upload_bytes,
+    )
+    limiter = rate_limiter or SlidingWindowRateLimiter(
+        per_minute=app_settings.RATE_LIMIT_PER_MINUTE,
+        per_day=app_settings.RATE_LIMIT_PER_DAY,
+    )
+    llm = llm_service or LLMService(settings=app_settings)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        await db_manager.init_db()
+        try:
+            yield
+        finally:
+            await db_manager.dispose()
+
+    application = FastAPI(
+        title="Marianne Chat API",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    application.state.settings = app_settings
+    application.state.db_manager = db_manager
+    application.state.file_processor = file_processor
+    application.state.rate_limiter = limiter
+    application.state.llm_service = llm
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=app_settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["Retry-After"],
+    )
+
+    application.include_router(meta.router)
+    application.include_router(files.router)
+    application.include_router(conversations.router)
+    application.include_router(chat.router)
+
+    return application
+
+
+app = create_app()
