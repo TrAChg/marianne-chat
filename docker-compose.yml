@@ -1,0 +1,43 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      DATABASE_URL: sqlite+aiosqlite:////app/data/marianne_chat.db
+      UPLOAD_DIR: /app/uploads
+      CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173
+      RATE_LIMIT_PER_MINUTE: 15
+      RATE_LIMIT_PER_DAY: 100
+      MAX_UPLOAD_MB: 10
+    ports:
+      - "8000:8000"
+    volumes:
+      - marianne_data:/app/data
+      - marianne_uploads:/app/uploads
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  marianne_data:
+  marianne_uploads:
