@@ -568,6 +568,214 @@ describe("useChatSession streaming hook", () => {
     expect(result.current.isStreaming).toBe(false);
     expect(result.current.messages.some((m) => m.content === "OK2")).toBe(true);
   });
+
+  it("reconciles server state without rolling back committed attachments or edits when HTTP 200 SSE errors or aborts before meta", async () => {
+    const nowIso = new Date().toISOString();
+    const attachment: AttachmentItem = {
+      id: "att-committed",
+      filename: "rapport.pdf",
+      mime_type: "application/pdf",
+      size_bytes: 512,
+      is_image: false,
+      has_extracted_text: true,
+      created_at: nowIso,
+    };
+
+    let serverMessages: Array<{
+      id: string;
+      conversation_id: string;
+      role: "user" | "assistant";
+      content: string;
+      created_at: string;
+      attachments: AttachmentItem[];
+    }> = [];
+    let streamScenario: "error-before-meta" | "edit-error-before-meta" | "abort-after-open" =
+      "error-before-meta";
+    let notifyStreamOpened!: () => void;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/files/upload") && init?.method === "POST") {
+        return new Response(JSON.stringify(attachment), { status: 201 });
+      }
+      if (url.endsWith("/api/conversations") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "conv-post",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: nowIso,
+            updated_at: nowIso,
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-post") && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-post",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: nowIso,
+            updated_at: nowIso,
+            messages: serverMessages,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-post/messages/stream")) {
+        if (streamScenario === "error-before-meta") {
+          serverMessages = [
+            {
+              id: "u-server-1",
+              conversation_id: "conv-post",
+              role: "user",
+              content: "Analyse ce fichier",
+              created_at: nowIso,
+              attachments: [attachment],
+            },
+          ];
+          return new Response(
+            createSseStream([
+              'event: error\ndata: {"code":"all_models_unavailable","message":"All models rate-limited"}\n\n',
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } }
+          );
+        }
+        if (streamScenario === "edit-error-before-meta") {
+          serverMessages = [
+            {
+              id: "u-server-edited",
+              conversation_id: "conv-post",
+              role: "user",
+              content: "Question éditée",
+              created_at: nowIso,
+              attachments: [attachment],
+            },
+          ];
+          return new Response(
+            createSseStream([
+              'event: error\ndata: {"code":"all_models_unavailable","message":"Quota exhausted"}\n\n',
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } }
+          );
+        }
+        serverMessages = [
+          ...serverMessages,
+          {
+            id: "u-server-aborted",
+            conversation_id: "conv-post",
+            role: "user",
+            content: "Question interrompue avant meta",
+            created_at: nowIso,
+            attachments: [],
+          },
+        ];
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            });
+            notifyStreamOpened();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      if (url.endsWith("/api/conversations/conv-post/messages/a-old/regenerate")) {
+        serverMessages = serverMessages.filter((m) => m.id !== "a-old");
+        return new Response(
+          createSseStream([
+            'event: error\ndata: {"code":"all_models_unavailable","message":"Regen failed"}\n\n',
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const { result } = renderHook(() => useChatSession());
+    await waitFor(() => expect(result.current.personas).toHaveLength(2));
+
+    await act(async () => {
+      await result.current.uploadFiles([
+        new File(["%PDF-1.4"], "rapport.pdf", { type: "application/pdf" }),
+      ]);
+    });
+    expect(result.current.pendingAttachments).toHaveLength(1);
+
+    await act(async () => {
+      await result.current.sendMessage("Analyse ce fichier");
+    });
+    expect(result.current.pendingAttachments).toHaveLength(0);
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u-server-1"]);
+    expect(result.current.errorMessage).toBe("All models rate-limited");
+
+    streamScenario = "edit-error-before-meta";
+    await act(async () => {
+      await result.current.sendMessage("Question éditée", {
+        replaceMessageId: "u-server-1",
+        attachmentsOverride: [attachment],
+      });
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u-server-edited"]);
+    expect(result.current.errorMessage).toBe("Quota exhausted");
+
+    serverMessages = [
+      ...serverMessages,
+      {
+        id: "a-old",
+        conversation_id: "conv-post",
+        role: "assistant",
+        content: "Ancienne réponse",
+        created_at: nowIso,
+        attachments: [],
+      },
+    ];
+    await act(async () => {
+      await result.current.selectConversation("conv-post");
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u-server-edited", "a-old"]);
+
+    await act(async () => {
+      await result.current.regenerateReply("a-old");
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u-server-edited"]);
+    expect(result.current.errorMessage).toBe("Regen failed");
+
+    streamScenario = "abort-after-open";
+    const openedPromise = new Promise<void>((resolve) => {
+      notifyStreamOpened = resolve;
+    });
+    let abortablePromise!: Promise<void>;
+    await act(async () => {
+      abortablePromise = result.current.sendMessage("Question interrompue avant meta");
+      await openedPromise;
+      await new Promise((r) => setTimeout(r, 0));
+      result.current.stopStreaming();
+      await abortablePromise;
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual([
+      "u-server-edited",
+      "u-server-aborted",
+    ]);
+    expect(result.current.isStreaming).toBe(false);
+  });
 });
 
 describe("MarkdownRenderer monochrome KaTeX error handling", () => {

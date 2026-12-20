@@ -7,6 +7,7 @@ import type {
 } from "../types/chat";
 
 export interface SseHandlers {
+  onOpen?: () => void;
   onMeta?: (payload: StreamMetaPayload) => void;
   onToken?: (payload: StreamTokenPayload) => void;
   onTitle?: (payload: StreamTitlePayload) => void;

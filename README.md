@@ -50,7 +50,7 @@ marianne-chat/
 - **Multi-Conversation Workspace**: Collapsible sidebar with live title & message search, date grouping (`Today`, `Previous 7 days`, `Older`), automatic 3–6 word title generation, inline rename, delete, message edit (truncates and re-runs), and assistant regenerate.
 - **Multimodal & Document Q&A**: Drag-and-drop or click upload for images (`PNG`, `JPEG`, `WEBP`) and documents (`PDF`, `TXT`, `MD`) with magic-byte validation, size caps, native multimodal byte streaming for Gemini models, and automatic `pypdf` text extraction fallback when switching to text-only Gemma models.
 - **Personas & Custom System Prompts**: Four built-in French/English personas (*Assistant Général*, *Ingénieur IA & Code*, *Rédaction Académique & Administrative*, *Analyse de Documents*) plus a per-conversation custom system prompt drawer.
-- **Zero-Account Multi-Visitor Separation**: Each browser generates a persistent anonymous UUID (`localStorage`, sent via `X-Client-ID` and mirrored to an `HttpOnly` cookie, with deterministic hashed-IP fallback for raw API clients). Two visitors on the same office Wi-Fi never see each other's conversations, while an `X-Forwarded-For`-aware sliding-window IP rate limiter protects free-tier quotas (`HTTP 429` + `Retry-After`).
+- **Zero-Account Multi-Visitor Separation**: Each browser generates a persistent anonymous UUID (`localStorage`, sent via `X-Client-ID` and mirrored to an `HttpOnly; SameSite=Lax` cookie); when neither `X-Client-ID` nor an existing session cookie is present (such as raw API clients), the backend generates a random UUID and persists it via an `HttpOnly; SameSite=Lax` cookie. Two visitors on the same office Wi-Fi never see each other's conversations, while a sliding-window IP rate limiter (with opt-in `TRUST_PROXY_HEADERS` / `TRUSTED_PROXY_HOPS` support for reverse proxies) protects free-tier quotas (`HTTP 429` + `Retry-After`).
 
 ---
 
@@ -142,6 +142,8 @@ npm run build
 4. Set Environment Variables:
    - `GEMINI_API_KEY`: your Google AI Studio API key
    - `CORS_ORIGINS`: your Vercel frontend URL (e.g. `https://marianne-chat.vercel.app`)
+   - `TRUST_PROXY_HEADERS`: `true`
+   - `TRUSTED_PROXY_HOPS`: `1`
    - `RATE_LIMIT_PER_MINUTE`: `15`
    - `RATE_LIMIT_PER_DAY`: `100`
    - `MAX_UPLOAD_MB`: `10`

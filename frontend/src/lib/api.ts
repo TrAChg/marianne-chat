@@ -158,6 +158,7 @@ export async function streamConversationMessage(
     throw await parseErrorResponse(res);
   }
 
+  handlers.onOpen?.();
   await consumeSseResponse(res, handlers);
 }
 
@@ -188,5 +189,6 @@ export async function regenerateConversationMessage(
     throw await parseErrorResponse(res);
   }
 
+  handlers.onOpen?.();
   await consumeSseResponse(res, handlers);
 }

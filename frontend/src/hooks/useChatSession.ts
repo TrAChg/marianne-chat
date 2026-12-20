@@ -286,6 +286,24 @@ export function useChatSession() {
     setPendingAttachments((prev) => prev.filter((item) => item.id !== attachmentId));
   }, []);
 
+  const reconcileConversationMessages = useCallback(
+    async (targetConversationId: string, expectedLoadSeq: number, expectedStreamSeq: number) => {
+      try {
+        const detail = await fetchConversation(targetConversationId);
+        if (
+          loadSeqRef.current !== expectedLoadSeq ||
+          streamSeqRef.current !== expectedStreamSeq
+        ) {
+          return;
+        }
+        setMessages(detail.messages);
+      } catch {
+        return;
+      }
+    },
+    []
+  );
+
   const sendMessage = useCallback(
     async (
       rawContent: string,
@@ -370,6 +388,7 @@ export function useChatSession() {
 
       let currentAssistantId = tempAssistantId;
       let currentUserId = tempUserId;
+      let responseOpened = false;
       let hasStreamStarted = false;
       let receivedTerminalEvent = false;
       const isCurrentStream = () => streamSeqRef.current === myStreamSeq;
@@ -386,6 +405,9 @@ export function useChatSession() {
             replace_message_id: options?.replaceMessageId ?? null,
           },
           {
+            onOpen: () => {
+              responseOpened = true;
+            },
             onMeta: (meta) => {
               if (!isCurrentStream()) return;
               hasStreamStarted = true;
@@ -464,13 +486,23 @@ export function useChatSession() {
         if (!isCurrentStream()) {
           return;
         }
-        if (!hasStreamStarted) {
+        if (!responseOpened) {
           setMessages(previousMessages);
           setFallbackNotice(previousFallbackNotice);
           restorePendingAttachments();
           if (!receivedTerminalEvent) {
             setErrorMessage("Le flux de réponse s'est terminé prématurément.");
           }
+        } else if (!hasStreamStarted) {
+          setMessages((prev) =>
+            prev
+              .map((m) => (m.id === currentAssistantId ? { ...m, isStreaming: false } : m))
+              .filter((m) => !(m.id === currentAssistantId && !m.content))
+          );
+          if (!receivedTerminalEvent) {
+            setErrorMessage("Le flux de réponse s'est terminé prématurément.");
+          }
+          await reconcileConversationMessages(conversationId, sessionLoadSeq, myStreamSeq);
         } else if (!receivedTerminalEvent) {
           setMessages((prev) =>
             prev
@@ -484,7 +516,7 @@ export function useChatSession() {
           return;
         }
         const isAbort = err instanceof DOMException && err.name === "AbortError";
-        if (!hasStreamStarted) {
+        if (!responseOpened) {
           setMessages(previousMessages);
           setFallbackNotice(previousFallbackNotice);
           restorePendingAttachments();
@@ -501,6 +533,10 @@ export function useChatSession() {
             .map((m) => (m.id === currentAssistantId ? { ...m, isStreaming: false } : m))
             .filter((m) => !(m.id === currentAssistantId && !m.content))
         );
+        if (!hasStreamStarted) {
+          await reconcileConversationMessages(conversationId, sessionLoadSeq, myStreamSeq);
+        }
+        void refreshConversations();
       } finally {
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
@@ -513,6 +549,7 @@ export function useChatSession() {
       customSystemPrompt,
       isStreaming,
       pendingAttachments,
+      reconcileConversationMessages,
       refreshConversations,
       selectedModelId,
       selectedPersonaId,
@@ -524,6 +561,7 @@ export function useChatSession() {
       if (!activeConversationId || isStreaming) return;
 
       setErrorMessage(null);
+      const sessionLoadSeq = loadSeqRef.current;
       const previousMessages = messagesRef.current;
       const previousFallbackNotice = fallbackNoticeRef.current;
       setFallbackNotice(null);
@@ -554,6 +592,7 @@ export function useChatSession() {
       setIsStreaming(true);
 
       let currentAssistantId = tempAssistantId;
+      let responseOpened = false;
       let hasStreamStarted = false;
       let receivedTerminalEvent = false;
       const isCurrentStream = () => streamSeqRef.current === myStreamSeq;
@@ -568,6 +607,9 @@ export function useChatSession() {
             system_prompt: customSystemPrompt.trim() || null,
           },
           {
+            onOpen: () => {
+              responseOpened = true;
+            },
             onMeta: (meta) => {
               if (!isCurrentStream()) return;
               hasStreamStarted = true;
@@ -633,12 +675,22 @@ export function useChatSession() {
         if (!isCurrentStream()) {
           return;
         }
-        if (!hasStreamStarted) {
+        if (!responseOpened) {
           setMessages(previousMessages);
           setFallbackNotice(previousFallbackNotice);
           if (!receivedTerminalEvent) {
             setErrorMessage("Le flux de régénération s'est terminé prématurément.");
           }
+        } else if (!hasStreamStarted) {
+          setMessages((prev) =>
+            prev
+              .map((m) => (m.id === currentAssistantId ? { ...m, isStreaming: false } : m))
+              .filter((m) => !(m.id === currentAssistantId && !m.content))
+          );
+          if (!receivedTerminalEvent) {
+            setErrorMessage("Le flux de régénération s'est terminé prématurément.");
+          }
+          await reconcileConversationMessages(activeConversationId, sessionLoadSeq, myStreamSeq);
         } else if (!receivedTerminalEvent) {
           setMessages((prev) =>
             prev
@@ -652,7 +704,7 @@ export function useChatSession() {
           return;
         }
         const isAbort = err instanceof DOMException && err.name === "AbortError";
-        if (!hasStreamStarted) {
+        if (!responseOpened) {
           setMessages(previousMessages);
           setFallbackNotice(previousFallbackNotice);
           if (!isAbort) {
@@ -668,6 +720,10 @@ export function useChatSession() {
             .map((m) => (m.id === currentAssistantId ? { ...m, isStreaming: false } : m))
             .filter((m) => !(m.id === currentAssistantId && !m.content))
         );
+        if (!hasStreamStarted) {
+          await reconcileConversationMessages(activeConversationId, sessionLoadSeq, myStreamSeq);
+        }
+        void refreshConversations();
       } finally {
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
@@ -679,6 +735,7 @@ export function useChatSession() {
       activeConversationId,
       customSystemPrompt,
       isStreaming,
+      reconcileConversationMessages,
       refreshConversations,
       selectedModelId,
       selectedPersonaId,
