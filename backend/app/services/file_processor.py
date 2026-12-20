@@ -158,6 +158,10 @@ def _write_upload_bytes(target_dir: Path, storage_path: Path, data: bytes) -> No
     storage_path.write_bytes(data)
 
 
+def _file_exists_sync(storage_path: str) -> bool:
+    return Path(storage_path).is_file()
+
+
 def _read_file_bytes(storage_path: str) -> bytes | None:
     path = Path(storage_path)
     if not path.is_file():
@@ -221,6 +225,10 @@ class FileProcessor:
             storage_path=str(storage_path),
             extracted_text=extracted_text,
         )
+
+    @staticmethod
+    async def file_exists(storage_path: str) -> bool:
+        return await asyncio.to_thread(_file_exists_sync, storage_path)
 
     @staticmethod
     async def read_bytes(storage_path: str) -> bytes | None:

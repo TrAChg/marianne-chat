@@ -1,12 +1,55 @@
-from fastapi import APIRouter, Depends, File, UploadFile, status
+import re
+import unicodedata
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import enforce_rate_limit, get_client_id, get_db, get_file_processor
 from app.db.models import Attachment
-from app.schemas.api import AttachmentResponse
-from app.services.file_processor import FileProcessor
+from app.schemas.api import AttachmentResponse, AttachmentTextResponse
+from app.services.file_processor import ALLOWED_MIME_TYPES, FileProcessor
 
 router = APIRouter(prefix="/api/files", tags=["files"])
+
+
+def _build_inline_content_disposition(filename: str) -> str:
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", "", filename).strip()
+    cleaned = cleaned.replace("/", "_").replace("\\", "_")
+    if not cleaned:
+        cleaned = "document"
+
+    ascii_candidate = (
+        unicodedata.normalize("NFKD", cleaned).encode("ascii", "ignore").decode("ascii")
+    )
+    ascii_safe = re.sub(r'["\\;]+', "_", ascii_candidate).strip()
+    if not ascii_safe or ascii_safe.strip(".") == "":
+        ascii_safe = "document"
+
+    header = f'inline; filename="{ascii_safe}"'
+    if any(ord(ch) > 127 for ch in cleaned):
+        encoded = quote(cleaned, safe="-._~")
+        header = f"{header}; filename*=UTF-8''{encoded}"
+    return header
+
+
+async def _get_owned_attachment(
+    db: AsyncSession,
+    attachment_id: str,
+    client_id: str,
+) -> Attachment:
+    stmt = select(Attachment).where(
+        Attachment.id == attachment_id,
+        Attachment.client_id == client_id,
+    )
+    attachment = (await db.execute(stmt)).scalar_one_or_none()
+    if attachment is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Attachment not found.",
+        )
+    return attachment
 
 
 @router.post(
@@ -44,4 +87,60 @@ async def upload_file(
         is_image=attachment.mime_type.startswith("image/"),
         has_extracted_text=bool(attachment.extracted_text),
         created_at=attachment.created_at,
+    )
+
+
+@router.get("/{attachment_id}/content")
+async def get_attachment_content(
+    attachment_id: str,
+    response: Response,
+    client_id: str = Depends(get_client_id),
+    db: AsyncSession = Depends(get_db),
+    file_processor: FileProcessor = Depends(get_file_processor),
+) -> Response:
+    attachment = await _get_owned_attachment(db, attachment_id, client_id)
+
+    if attachment.mime_type not in ALLOWED_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Unsupported attachment media type.",
+        )
+
+    data = await file_processor.read_bytes(attachment.storage_path)
+    if data is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Attachment file is no longer available on disk.",
+        )
+
+    content_response = Response(
+        content=data,
+        media_type=attachment.mime_type,
+        headers={
+            "Content-Disposition": _build_inline_content_disposition(attachment.filename),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
+    for cookie_header in response.headers.getlist("set-cookie"):
+        content_response.headers.append("set-cookie", cookie_header)
+    return content_response
+
+
+@router.get("/{attachment_id}/text", response_model=AttachmentTextResponse)
+async def get_attachment_text(
+    attachment_id: str,
+    client_id: str = Depends(get_client_id),
+    db: AsyncSession = Depends(get_db),
+    file_processor: FileProcessor = Depends(get_file_processor),
+) -> AttachmentTextResponse:
+    attachment = await _get_owned_attachment(db, attachment_id, client_id)
+    available_on_disk = await file_processor.file_exists(attachment.storage_path)
+
+    return AttachmentTextResponse(
+        id=attachment.id,
+        filename=attachment.filename,
+        mime_type=attachment.mime_type,
+        extracted_text=attachment.extracted_text,
+        available_on_disk=available_on_disk,
     )

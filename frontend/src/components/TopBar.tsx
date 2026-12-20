@@ -1,6 +1,5 @@
 import {
   Download,
-  Layers,
   Moon,
   PanelLeftOpen,
   Printer,
@@ -29,8 +28,6 @@ interface TopBarProps {
   canExport?: boolean;
   onExportMarkdown?: () => void;
   onPrint?: () => void;
-  isArchitectureOpen?: boolean;
-  onOpenArchitecture?: () => void;
   theme?: Theme;
   onToggleTheme?: () => void;
 }
@@ -52,8 +49,6 @@ export function TopBar({
   canExport = false,
   onExportMarkdown,
   onPrint,
-  isArchitectureOpen = false,
-  onOpenArchitecture,
   theme = "light",
   onToggleTheme,
 }: TopBarProps) {
@@ -207,23 +202,6 @@ export function TopBar({
             >
               <Printer className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">PDF</span>
-            </button>
-          )}
-
-          {onOpenArchitecture && (
-            <button
-              type="button"
-              onClick={onOpenArchitecture}
-              aria-expanded={isArchitectureOpen}
-              aria-haspopup="dialog"
-              className={`inline-flex h-8 items-center gap-1.5 rounded-[2px] px-2.5 text-xs font-medium transition-colors cursor-pointer ${
-                isArchitectureOpen
-                  ? "bg-[var(--mc-action-bg)] text-[var(--mc-action-ink)]"
-                  : "bg-[var(--mc-surface)] text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)]"
-              }`}
-            >
-              <Layers className="h-3.5 w-3.5" />
-              <span>Architecture</span>
             </button>
           )}
 

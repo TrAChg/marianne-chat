@@ -1,6 +1,6 @@
 import { RotateCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { ArchitectureDrawer } from "./components/ArchitectureDrawer";
+import { AttachmentPreviewModal } from "./components/AttachmentPreviewModal";
 import { Composer } from "./components/Composer";
 import { MessageList } from "./components/MessageList";
 import { Sidebar } from "./components/Sidebar";
@@ -9,13 +9,14 @@ import { WelcomeScreen } from "./components/WelcomeScreen";
 import { useChatSession } from "./hooks/useChatSession";
 import { useTheme } from "./hooks/useTheme";
 import { downloadConversationMarkdown } from "./lib/exportConversation";
+import type { AttachmentItem } from "./types/chat";
 
 export function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 768 : true
   );
   const [isPromptDrawerOpen, setIsPromptDrawerOpen] = useState(false);
-  const [isArchitectureOpen, setIsArchitectureOpen] = useState(false);
+  const [previewAttachment, setPreviewAttachment] = useState<AttachmentItem | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const pendingSearchFocusRef = useRef(false);
@@ -40,7 +41,7 @@ export function App() {
         e.key.toLowerCase() === "k"
       ) {
         e.preventDefault();
-        setIsArchitectureOpen(false);
+        setPreviewAttachment(null);
         setIsPromptDrawerOpen(false);
         if (isSidebarOpen && searchInputRef.current) {
           searchInputRef.current.focus();
@@ -53,8 +54,8 @@ export function App() {
       }
 
       if (e.key === "Escape") {
-        if (isArchitectureOpen) {
-          setIsArchitectureOpen(false);
+        if (previewAttachment) {
+          setPreviewAttachment(null);
         } else if (isPromptDrawerOpen) {
           setIsPromptDrawerOpen(false);
         } else if (isSidebarOpen && typeof window !== "undefined" && window.innerWidth < 768) {
@@ -65,7 +66,7 @@ export function App() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isArchitectureOpen, isPromptDrawerOpen, isSidebarOpen]);
+  }, [previewAttachment, isPromptDrawerOpen, isSidebarOpen]);
 
   const activePersona = session.personas.find((p) => p.id === session.selectedPersonaId);
   const conversationTitle = session.activeConversationTitle || "Nouvelle conversation";
@@ -103,10 +104,12 @@ export function App() {
         searchInputRef={searchInputRef}
         onSearchChange={session.setSearchQuery}
         onNewChat={() => {
+          setPreviewAttachment(null);
           session.startNewChat();
           if (window.innerWidth < 768) setIsSidebarOpen(false);
         }}
         onSelectConversation={(id) => {
+          setPreviewAttachment(null);
           void session.selectConversation(id);
           if (window.innerWidth < 768) setIsSidebarOpen(false);
         }}
@@ -143,8 +146,6 @@ export function App() {
           canExport={hasExportableMessages}
           onExportMarkdown={handleExportMarkdown}
           onPrint={handlePrint}
-          isArchitectureOpen={isArchitectureOpen}
-          onOpenArchitecture={() => setIsArchitectureOpen(true)}
           theme={theme}
           onToggleTheme={toggleTheme}
         />
@@ -257,6 +258,7 @@ export function App() {
               onRegenerateAssistant={(messageId) => {
                 void session.regenerateReply(messageId);
               }}
+              onPreviewAttachment={setPreviewAttachment}
             />
           )}
         </div>
@@ -274,13 +276,13 @@ export function App() {
             void session.uploadFiles(files);
           }}
           onRemoveAttachment={session.removePendingAttachment}
+          onPreviewAttachment={setPreviewAttachment}
         />
       </main>
 
-      <ArchitectureDrawer
-        isOpen={isArchitectureOpen}
-        onClose={() => setIsArchitectureOpen(false)}
-        modelsCatalog={session.modelsCatalog}
+      <AttachmentPreviewModal
+        attachment={previewAttachment}
+        onClose={() => setPreviewAttachment(null)}
       />
     </div>
   );

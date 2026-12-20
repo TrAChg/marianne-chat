@@ -1,5 +1,6 @@
 import type {
   AttachmentItem,
+  AttachmentTextPayload,
   ConversationDetail,
   ConversationSummary,
   HealthStatus,
@@ -21,6 +22,17 @@ export class ApiError extends Error {
     this.status = status;
     this.retryAfter = retryAfter;
   }
+}
+
+export class AttachmentExpiredError extends ApiError {
+  constructor(message = "Attachment file is no longer available on disk.") {
+    super(message, 404);
+    this.name = "AttachmentExpiredError";
+  }
+}
+
+export function isAttachmentExpiredError(err: unknown): err is AttachmentExpiredError {
+  return err instanceof AttachmentExpiredError;
 }
 
 function buildHeaders(extra?: HeadersInit): Headers {
@@ -149,6 +161,38 @@ export function uploadAttachment(file: File): Promise<AttachmentItem> {
     method: "POST",
     body: form,
   });
+}
+
+export async function fetchAttachmentBlob(
+  attachmentId: string,
+  signal?: AbortSignal
+): Promise<Blob> {
+  const res = await fetch(`${API_BASE}/api/files/${encodeURIComponent(attachmentId)}/content`, {
+    headers: buildHeaders(),
+    credentials: "include",
+    signal,
+  });
+
+  if (res.status === 404) {
+    const parsed = await parseErrorResponse(res);
+    throw new AttachmentExpiredError(parsed.message);
+  }
+
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+
+  return await res.blob();
+}
+
+export function fetchAttachmentText(
+  attachmentId: string,
+  signal?: AbortSignal
+): Promise<AttachmentTextPayload> {
+  return requestJson<AttachmentTextPayload>(
+    `/api/files/${encodeURIComponent(attachmentId)}/text`,
+    { signal }
+  );
 }
 
 export async function streamConversationMessage(

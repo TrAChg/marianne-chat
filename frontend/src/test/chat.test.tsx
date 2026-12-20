@@ -2,7 +2,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
-import { ArchitectureDrawer } from "../components/ArchitectureDrawer";
+import { AttachmentPreviewModal } from "../components/AttachmentPreviewModal";
 import { Composer } from "../components/Composer";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { MessageItem } from "../components/MessageItem";
@@ -1208,7 +1208,7 @@ describe("Conversation export helpers and TopBar export triggers", () => {
   });
 });
 
-describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and cold-start recovery", () => {
+describe("Monochrome theme toggle, keyboard shortcuts, and cold-start recovery", () => {
   beforeEach(() => {
     window.localStorage.clear();
     document.documentElement.removeAttribute("data-theme");
@@ -1282,14 +1282,15 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
   });
 
-  it("opens collapsed sidebar and focuses search on Ctrl/Cmd+K, and closes Architecture & Prompt drawers on Esc", async () => {
+  it("opens collapsed sidebar and focuses search on Ctrl/Cmd+K, closes Prompt drawer on Esc, and omits removed Architecture button", async () => {
     const user = userEvent.setup();
     mockHealthyBackend();
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Architecture" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Prompt système/i })).toBeInTheDocument();
     });
+    expect(screen.queryByRole("button", { name: "Architecture" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Replier la barre latérale" }));
     expect(screen.queryByLabelText("Rechercher dans les conversations")).not.toBeInTheDocument();
@@ -1301,25 +1302,6 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     const searchInput = await screen.findByLabelText("Rechercher dans les conversations");
     expect(searchInput).toHaveFocus();
-
-    await user.click(screen.getByRole("button", { name: "Architecture" }));
-    const dialog = screen.getByRole("dialog", { name: /À propos & Architecture/i });
-    expect(dialog).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Voir le code source sur GitHub/i })).toHaveAttribute(
-      "href",
-      "https://github.com/TrAChg/marianne-chat"
-    );
-    expect(dialog).toHaveTextContent("gemini-3.5-flash-lite → gemini-3.1-flash-lite");
-
-    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    expect(screen.queryByRole("dialog", { name: /À propos & Architecture/i })).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Rechercher dans les conversations")).toHaveFocus();
-
-    await user.click(screen.getByRole("button", { name: "Architecture" }));
-    expect(screen.getByRole("dialog", { name: /À propos & Architecture/i })).toBeInTheDocument();
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: /À propos & Architecture/i })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Prompt système/i }));
     expect(screen.getByLabelText("Prompt système personnalisé")).toBeInTheDocument();
@@ -1406,22 +1388,6 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
 
     await user.click(screen.getByRole("button", { name: "Exporter en Markdown" }));
     expect(exportedFilename).toBe("architecture-fastapi.md");
-  });
-
-  it("renders ArchitectureDrawer standalone and closes on close button click", async () => {
-    const user = userEvent.setup();
-    const onClose = vi.fn();
-    render(
-      <ArchitectureDrawer
-        isOpen={true}
-        onClose={onClose}
-        modelsCatalog={SAMPLE_MODELS}
-      />
-    );
-
-    expect(screen.getByRole("dialog", { name: /À propos & Architecture/i })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Fermer le panneau Architecture" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("shows wake-up banner on transient 503 cold start and recovers automatically without raw errors", async () => {
@@ -1610,5 +1576,274 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
     ).toBeEnabled();
     expect(screen.getByRole("button", { name: "Budget filtré" })).toBeInTheDocument();
     expect(conversationUrls[conversationUrls.length - 1]).toContain("?q=budget");
+  });
+});
+
+describe("Attachment thumbnails, monochrome lightbox, and document preview modal", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetClientIdCache();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders image thumbnails in MessageItem, opens monochrome lightbox in App, closes on Esc, and revokes blob URLs", async () => {
+    const user = userEvent.setup();
+    const nowIso = new Date().toISOString();
+    let urlCounter = 0;
+    const createObjectURL = vi.fn(() => {
+      urlCounter += 1;
+      return `blob:img-${urlCounter}`;
+    });
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, "revokeObjectURL", { value: revokeObjectURL, configurable: true });
+
+    const imgAttachment: AttachmentItem = {
+      id: "att-img-1",
+      filename: "schema-reseau.png",
+      mime_type: "image/png",
+      size_bytes: 4096,
+      is_image: true,
+      has_extracted_text: false,
+      created_at: nowIso,
+    };
+
+    const convSummary = {
+      id: "conv-att",
+      title: "Analyse schéma",
+      persona_id: "general",
+      system_prompt: null,
+      model_id: "auto",
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations")) {
+        return new Response(JSON.stringify([convSummary]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations/conv-att")) {
+        return new Response(
+          JSON.stringify({
+            ...convSummary,
+            messages: [
+              {
+                id: "m-img",
+                conversation_id: convSummary.id,
+                role: "user",
+                content: "Décris ce schéma.",
+                created_at: nowIso,
+                attachments: [imgAttachment],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/files/att-img-1/content")) {
+        return new Response("fake-png", {
+          status: 200,
+          headers: { "Content-Type": "image/png" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const rendered = render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Analyse schéma" }));
+
+    const thumbImg = await screen.findByRole("img", { name: "schema-reseau.png" });
+    expect(thumbImg).toHaveAttribute("src", "blob:img-1");
+
+    await user.click(screen.getByRole("button", { name: "Aperçu de schema-reseau.png" }));
+    const dialog = await screen.findByRole("dialog", { name: "schema-reseau.png" });
+    expect(dialog).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(dialog.querySelector("img")).toHaveAttribute("src", "blob:img-2");
+    });
+
+    expect(screen.getByRole("link", { name: /Ouvrir dans un nouvel onglet/i })).toHaveAttribute(
+      "href",
+      "blob:img-2"
+    );
+    const downloadLink = screen.getByRole("link", { name: /Télécharger/i });
+    expect(downloadLink).toHaveAttribute("href", "blob:img-2");
+    expect(downloadLink).toHaveAttribute("download", "schema-reseau.png");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "schema-reseau.png" })).not.toBeInTheDocument();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:img-2");
+
+    rendered.unmount();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:img-1");
+  });
+
+  it("falls back gracefully without broken img when an image thumbnail returns 404", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ detail: "Attachment file is no longer available on disk." }), {
+        status: 404,
+      })
+    );
+
+    const expiredImage: AttachmentItem = {
+      id: "att-expired-img",
+      filename: "photo-expiree.webp",
+      mime_type: "image/webp",
+      size_bytes: 1024,
+      is_image: true,
+      has_extracted_text: false,
+      created_at: new Date().toISOString(),
+    };
+
+    const { container } = render(
+      <MessageItem
+        message={{
+          id: "m-exp",
+          conversation_id: "c-1",
+          role: "user",
+          content: "Image expirée",
+          created_at: new Date().toISOString(),
+          attachments: [expiredImage],
+        }}
+        isStreamingGlobal={false}
+        onEditUserMessage={vi.fn()}
+        onRegenerateAssistant={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Fichier indisponible")).toBeInTheDocument();
+    });
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("previews PDF via same-origin blob iframe and TXT via blob text with download/new-tab links", async () => {
+    const createObjectURL = vi.fn(() => "blob:doc-url");
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, "revokeObjectURL", { value: revokeObjectURL, configurable: true });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/files/att-pdf-1/content")) {
+        return new Response("%PDF-1.4", {
+          status: 200,
+          headers: { "Content-Type": "application/pdf" },
+        });
+      }
+      if (url.endsWith("/api/files/att-txt-1/content")) {
+        return new Response("Ligne A\nLigne B", {
+          status: 200,
+          headers: { "Content-Type": "text/plain" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const pdfAttachment: AttachmentItem = {
+      id: "att-pdf-1",
+      filename: "circulaire-2026.pdf",
+      mime_type: "application/pdf",
+      size_bytes: 8192,
+      is_image: false,
+      has_extracted_text: true,
+      created_at: new Date().toISOString(),
+    };
+
+    const txtAttachment: AttachmentItem = {
+      id: "att-txt-1",
+      filename: "notes-reunion.txt",
+      mime_type: "text/plain",
+      size_bytes: 256,
+      is_image: false,
+      has_extracted_text: true,
+      created_at: new Date().toISOString(),
+    };
+
+    const onClose = vi.fn();
+    const { rerender } = render(
+      <AttachmentPreviewModal attachment={pdfAttachment} onClose={onClose} />
+    );
+
+    const iframe = await screen.findByTitle("circulaire-2026.pdf");
+    expect(iframe.tagName).toBe("IFRAME");
+    expect(iframe).toHaveAttribute("src", "blob:doc-url");
+    expect(screen.getByRole("link", { name: /Ouvrir dans un nouvel onglet/i })).toHaveAttribute(
+      "href",
+      "blob:doc-url"
+    );
+    expect(screen.getByRole("link", { name: /Télécharger/i })).toHaveAttribute(
+      "download",
+      "circulaire-2026.pdf"
+    );
+
+    rerender(<AttachmentPreviewModal attachment={txtAttachment} onClose={onClose} />);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:doc-url");
+    expect(await screen.findByText(/Ligne A/)).toBeInTheDocument();
+    expect(screen.getByText(/Ligne B/)).toBeInTheDocument();
+  });
+
+  it("falls back to /api/files/{id}/text extracted text when a PDF has expired on ephemeral disk", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/files/att-pdf-exp/content")) {
+        return new Response(
+          JSON.stringify({ detail: "Attachment file is no longer available on disk." }),
+          { status: 404 }
+        );
+      }
+      if (url.endsWith("/api/files/att-pdf-exp/text")) {
+        return new Response(
+          JSON.stringify({
+            id: "att-pdf-exp",
+            filename: "rapport-archive.pdf",
+            mime_type: "application/pdf",
+            extracted_text: "[Page 1]\nSynthèse budgétaire conservée en base.",
+            available_on_disk: false,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const expiredPdf: AttachmentItem = {
+      id: "att-pdf-exp",
+      filename: "rapport-archive.pdf",
+      mime_type: "application/pdf",
+      size_bytes: 12000,
+      is_image: false,
+      has_extracted_text: true,
+      created_at: new Date().toISOString(),
+    };
+
+    const onClose = vi.fn();
+    render(<AttachmentPreviewModal attachment={expiredPdf} onClose={onClose} />);
+
+    expect(
+      await screen.findByText(
+        "Le fichier original a expiré sur le serveur — aperçu du texte extrait :"
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Synthèse budgétaire conservée en base\./)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Télécharger/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: /Ouvrir dans un nouvel onglet/i })
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Fermer l'aperçu" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
