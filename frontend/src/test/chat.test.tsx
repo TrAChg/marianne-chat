@@ -1,0 +1,1024 @@
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Composer } from "../components/Composer";
+import { MarkdownRenderer } from "../components/MarkdownRenderer";
+import { MessageItem } from "../components/MessageItem";
+import { Sidebar } from "../components/Sidebar";
+import { TopBar } from "../components/TopBar";
+import { useChatSession } from "../hooks/useChatSession";
+import { resetClientIdCache } from "../lib/clientId";
+import type { AttachmentItem, ModelsCatalog, Persona } from "../types/chat";
+
+function createSseStream(chunks: string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+}
+
+const SAMPLE_MODELS: ModelsCatalog = {
+  default_model: "auto",
+  fallback_chain: [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemma-4-31b-it",
+    "gemma-4-26b-a4b-it",
+  ],
+  flagship_models: ["gemini-3.8-flash", "gemini-4-hydrogen"],
+  models: [
+    {
+      id: "gemini-3.5-flash-lite",
+      label: "Gemini 3.5 Flash-Lite",
+      short_label: "Flash-Lite 3.5",
+      tier: "balanced",
+      description: "Primary high-quota model",
+      quota_label: "500 RPD",
+      supports_multimodal: true,
+      supports_system_instruction: true,
+    },
+    {
+      id: "gemini-3.8-flash",
+      label: "Gemini 3.8 Flash",
+      short_label: "Flash 3.8",
+      tier: "flagship",
+      description: "Flagship speed model",
+      quota_label: "20 RPD",
+      supports_multimodal: true,
+      supports_system_instruction: true,
+    },
+    {
+      id: "gemma-4-31b-it",
+      label: "Gemma 4 31B",
+      short_label: "Gemma 31B",
+      tier: "open",
+      description: "Open fallback",
+      quota_label: "14.4K RPD",
+      supports_multimodal: false,
+      supports_system_instruction: false,
+    },
+  ],
+};
+
+const SAMPLE_PERSONAS: Persona[] = [
+  {
+    id: "general",
+    name: "Assistant Général",
+    short_name: "Général",
+    description: "Réponses claires et concises",
+    system_prompt: "Default general prompt",
+  },
+  {
+    id: "engineer",
+    name: "Ingénieur IA & Code",
+    short_name: "Ingénieur",
+    description: "Assistance technique rigoureuse",
+    system_prompt: "Default engineer prompt",
+  },
+];
+
+describe("Composer and attachment chips", () => {
+  it("sends on Enter, inserts newline on Shift+Enter, and handles stop button", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const onStop = vi.fn();
+
+    const { rerender } = render(
+      <Composer
+        attachments={[]}
+        isUploading={false}
+        isStreaming={false}
+        onSend={onSend}
+        onStop={onStop}
+        onUploadFiles={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+      />
+    );
+
+    const textarea = screen.getByLabelText("Message à envoyer");
+    await user.type(textarea, "Ligne 1{Shift>}{Enter}{/Shift}Ligne 2");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textarea).toHaveValue("Ligne 1\nLigne 2");
+
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenCalledWith("Ligne 1\nLigne 2");
+    expect(textarea).toHaveValue("");
+
+    rerender(
+      <Composer
+        attachments={[]}
+        isUploading={false}
+        isStreaming={true}
+        onSend={onSend}
+        onStop={onStop}
+        onUploadFiles={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole("button", { name: "Arrêter la génération" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders attachment chips and removes them on click", async () => {
+    const user = userEvent.setup();
+    const onRemove = vi.fn();
+    const attachments: AttachmentItem[] = [
+      {
+        id: "att-1",
+        filename: "rapport-2026.pdf",
+        mime_type: "application/pdf",
+        size_bytes: 2048,
+        is_image: false,
+        has_extracted_text: true,
+        created_at: new Date().toISOString(),
+      },
+      {
+        id: "att-2",
+        filename: "diagramme.png",
+        mime_type: "image/png",
+        size_bytes: 5120,
+        is_image: true,
+        has_extracted_text: false,
+        created_at: new Date().toISOString(),
+      },
+    ];
+
+    render(
+      <Composer
+        attachments={attachments}
+        isUploading={false}
+        isStreaming={false}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onUploadFiles={vi.fn()}
+        onRemoveAttachment={onRemove}
+      />
+    );
+
+    expect(screen.getByText("rapport-2026.pdf")).toBeInTheDocument();
+    expect(screen.getByText("diagramme.png")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Retirer rapport-2026.pdf" }));
+    expect(onRemove).toHaveBeenCalledWith("att-1");
+  });
+});
+
+describe("TopBar persona switching and custom system prompt", () => {
+  it("switches persona, opens system prompt drawer, and displays fallback status", async () => {
+    const user = userEvent.setup();
+    const onSelectPersona = vi.fn();
+    const onSaveSystemPrompt = vi.fn();
+
+    render(
+      <TopBar
+        isSidebarOpen={true}
+        onOpenSidebar={vi.fn()}
+        modelsCatalog={SAMPLE_MODELS}
+        personas={SAMPLE_PERSONAS}
+        selectedModelId="auto"
+        selectedPersonaId="general"
+        customSystemPrompt=""
+        fallbackNotice={{ modelUsed: "gemma-4-31b-it", fallbackFrom: "gemini-3.8-flash" }}
+        onSelectModel={vi.fn()}
+        onSelectPersona={onSelectPersona}
+        onSaveSystemPrompt={onSaveSystemPrompt}
+      />
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent("Repli · gemma-4-31b-it");
+
+    const personaSelect = screen.getByLabelText("Sélection du persona");
+    await user.selectOptions(personaSelect, "engineer");
+    expect(onSelectPersona).toHaveBeenCalledWith("engineer");
+
+    await user.click(screen.getByRole("button", { name: /Prompt système/i }));
+    const promptInput = screen.getByLabelText("Prompt système personnalisé");
+    await user.type(promptInput, "Réponds uniquement en trois points.");
+    await user.click(screen.getByRole("button", { name: "Appliquer" }));
+
+    expect(onSaveSystemPrompt).toHaveBeenCalledWith("Réponds uniquement en trois points.");
+  });
+});
+
+describe("useChatSession streaming hook", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetClientIdCache();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("streams SSE tokens, updates fallback notice and title, and sends X-Client-ID", async () => {
+    const capturedHeaders: Record<string, string>[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headersObj: Record<string, string> = {};
+      if (init?.headers instanceof Headers) {
+        init.headers.forEach((val, key) => {
+          headersObj[key.toLowerCase()] = val;
+        });
+      }
+      capturedHeaders.push(headersObj);
+
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.includes("/api/conversations") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "conv-1",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-1/messages/stream")) {
+        const sseChunks = [
+          'event: meta\ndata: {"conversation_id":"conv-1","user_message_id":"u1","assistant_message_id":"a1","model_used":"gemma-4-31b-it","requested_model":"auto","fallback_from":"gemini-3.5-flash-lite"}\n\n',
+          'event: token\ndata: {"text":"Bonjour "}\n\n',
+          'event: token\ndata: {"text":"Marianne."}\n\n',
+          'event: title\ndata: {"conversation_id":"conv-1","title":"Accueil Marianne"}\n\n',
+          'event: done\ndata: {"conversation_id":"conv-1","message_id":"a1","model_used":"gemma-4-31b-it","fallback_from":"gemini-3.5-flash-lite","finish_reason":"stop"}\n\n',
+        ];
+        return new Response(createSseStream(sseChunks), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const { result } = renderHook(() => useChatSession());
+
+    await waitFor(() => {
+      expect(result.current.personas).toHaveLength(2);
+    });
+
+    await act(async () => {
+      await result.current.sendMessage("Bonjour !");
+    });
+
+    expect(result.current.messages).toHaveLength(2);
+    expect(result.current.messages[0].content).toBe("Bonjour !");
+    expect(result.current.messages[1].content).toBe("Bonjour Marianne.");
+    expect(result.current.messages[1].model_used).toBe("gemma-4-31b-it");
+    expect(result.current.fallbackNotice).toEqual({
+      modelUsed: "gemma-4-31b-it",
+      fallbackFrom: "gemini-3.5-flash-lite",
+    });
+    expect(capturedHeaders.every((h) => Boolean(h["x-client-id"]))).toBe(true);
+  });
+
+  it("rolls back optimistic edits, attachments, and regenerations on HTTP 429 and clears streaming on premature EOF", async () => {
+    let streamMode: "normal" | "429" | "premature-eof" = "normal";
+    let regenMode: "429" | "normal" = "429";
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.includes("/api/conversations") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/files/upload") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "att-keep",
+            filename: "note.txt",
+            mime_type: "text/plain",
+            size_bytes: 12,
+            is_image: false,
+            has_extracted_text: true,
+            created_at: new Date().toISOString(),
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith("/api/conversations") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "conv-rb",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-rb/messages/stream")) {
+        if (streamMode === "429") {
+          return new Response(
+            JSON.stringify({
+              detail: {
+                error: "rate_limit_exceeded",
+                message: "Rate limit exceeded",
+                retry_after: 42,
+              },
+            }),
+            { status: 429, headers: { "Retry-After": "42" } }
+          );
+        }
+        if (streamMode === "premature-eof") {
+          return new Response(
+            createSseStream([
+              'event: meta\ndata: {"conversation_id":"conv-rb","user_message_id":"u2","assistant_message_id":"a2","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+              'event: token\ndata: {"text":"Partiel"}\n\n',
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } }
+          );
+        }
+        return new Response(
+          createSseStream([
+            'event: meta\ndata: {"conversation_id":"conv-rb","user_message_id":"u1","assistant_message_id":"a1","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+            'event: token\ndata: {"text":"Réponse initiale"}\n\n',
+            'event: done\ndata: {"conversation_id":"conv-rb","message_id":"a1","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n',
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-rb/messages/a1/regenerate")) {
+        if (regenMode === "429") {
+          return new Response(
+            JSON.stringify({
+              detail: {
+                error: "rate_limit_exceeded",
+                message: "Rate limit exceeded",
+                retry_after: 17,
+              },
+            }),
+            { status: 429, headers: { "Retry-After": "17" } }
+          );
+        }
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const { result } = renderHook(() => useChatSession());
+    await waitFor(() => expect(result.current.personas).toHaveLength(2));
+
+    await act(async () => {
+      await result.current.sendMessage("Question 1");
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u1", "a1"]);
+
+    await act(async () => {
+      await result.current.uploadFiles([new File(["hello"], "note.txt", { type: "text/plain" })]);
+    });
+    expect(result.current.pendingAttachments).toHaveLength(1);
+
+    streamMode = "429";
+    await act(async () => {
+      await result.current.sendMessage("Question 2");
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u1", "a1"]);
+    expect(result.current.pendingAttachments).toHaveLength(1);
+    expect(result.current.errorMessage).toContain("42 s");
+
+    await act(async () => {
+      await result.current.sendMessage("Question 1 modifiée", { replaceMessageId: "u1" });
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u1", "a1"]);
+    expect(result.current.messages[0].content).toBe("Question 1");
+
+    regenMode = "429";
+    await act(async () => {
+      await result.current.regenerateReply("a1");
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u1", "a1"]);
+    expect(result.current.messages[1].content).toBe("Réponse initiale");
+    expect(result.current.errorMessage).toContain("17 s");
+
+    streamMode = "premature-eof";
+    await act(async () => {
+      await result.current.sendMessage("Question 3");
+    });
+    expect(result.current.messages).toHaveLength(4);
+    expect(result.current.messages[3].content).toBe("Partiel");
+    expect(result.current.messages[3].isStreaming).toBe(false);
+    expect(result.current.isStreaming).toBe(false);
+  });
+
+  it("guards selectConversation against out-of-order responses and keeps isStreaming across stream handoff", async () => {
+    let resolveConvA!: (res: Response) => void;
+    let resolveStream2!: () => void;
+    let streamCall = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations/conv-a")) {
+        return await new Promise<Response>((resolve) => {
+          resolveConvA = resolve;
+        });
+      }
+      if (url.endsWith("/api/conversations/conv-b")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-b",
+            title: "Conv B",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            messages: [
+              {
+                id: "mb-1",
+                conversation_id: "conv-b",
+                role: "user",
+                content: "Contenu B",
+                created_at: new Date().toISOString(),
+                attachments: [],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-b/messages/stream")) {
+        streamCall += 1;
+        const currentCall = streamCall;
+        if (currentCall === 1) {
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              setTimeout(() => reject(new DOMException("Aborted", "AbortError")), 10);
+            });
+          });
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const encoder = new TextEncoder();
+            controller.enqueue(
+              encoder.encode(
+                'event: meta\ndata: {"conversation_id":"conv-b","user_message_id":"u-s2","assistant_message_id":"a-s2","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n'
+              )
+            );
+            resolveStream2 = () => {
+              controller.enqueue(
+                encoder.encode(
+                  'event: token\ndata: {"text":"OK2"}\n\nevent: done\ndata: {"conversation_id":"conv-b","message_id":"a-s2","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n'
+                )
+              );
+              controller.close();
+            };
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const { result } = renderHook(() => useChatSession());
+    await waitFor(() => expect(result.current.personas).toHaveLength(2));
+
+    let loadAPromise!: Promise<void>;
+    await act(async () => {
+      loadAPromise = result.current.selectConversation("conv-a");
+      await result.current.selectConversation("conv-b");
+    });
+
+    expect(result.current.activeConversationId).toBe("conv-b");
+    expect(result.current.messages[0]?.content).toBe("Contenu B");
+
+    await act(async () => {
+      resolveConvA(
+        new Response(
+          JSON.stringify({
+            id: "conv-a",
+            title: "Conv A",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            messages: [
+              {
+                id: "ma-1",
+                conversation_id: "conv-a",
+                role: "user",
+                content: "Contenu A obsolète",
+                created_at: new Date().toISOString(),
+                attachments: [],
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+      await loadAPromise;
+    });
+
+    expect(result.current.activeConversationId).toBe("conv-b");
+    expect(result.current.messages[0]?.content).toBe("Contenu B");
+
+    let stream1Promise!: Promise<void>;
+    let stream2Promise!: Promise<void>;
+    await act(async () => {
+      stream1Promise = result.current.sendMessage("Premier flux");
+      result.current.stopStreaming();
+      stream2Promise = result.current.sendMessage("Deuxième flux");
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    expect(result.current.isStreaming).toBe(true);
+
+    await act(async () => {
+      resolveStream2();
+      await Promise.all([stream1Promise, stream2Promise]);
+    });
+
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.messages.some((m) => m.content === "OK2")).toBe(true);
+  });
+
+  it("reconciles server state without rolling back committed attachments or edits when HTTP 200 SSE errors or aborts before meta", async () => {
+    const nowIso = new Date().toISOString();
+    const attachment: AttachmentItem = {
+      id: "att-committed",
+      filename: "rapport.pdf",
+      mime_type: "application/pdf",
+      size_bytes: 512,
+      is_image: false,
+      has_extracted_text: true,
+      created_at: nowIso,
+    };
+
+    let serverMessages: Array<{
+      id: string;
+      conversation_id: string;
+      role: "user" | "assistant";
+      content: string;
+      created_at: string;
+      attachments: AttachmentItem[];
+    }> = [];
+    let streamScenario: "error-before-meta" | "edit-error-before-meta" | "abort-after-open" =
+      "error-before-meta";
+    let notifyStreamOpened!: () => void;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/files/upload") && init?.method === "POST") {
+        return new Response(JSON.stringify(attachment), { status: 201 });
+      }
+      if (url.endsWith("/api/conversations") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "conv-post",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: nowIso,
+            updated_at: nowIso,
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-post") && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-post",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: nowIso,
+            updated_at: nowIso,
+            messages: serverMessages,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-post/messages/stream")) {
+        if (streamScenario === "error-before-meta") {
+          serverMessages = [
+            {
+              id: "u-server-1",
+              conversation_id: "conv-post",
+              role: "user",
+              content: "Analyse ce fichier",
+              created_at: nowIso,
+              attachments: [attachment],
+            },
+          ];
+          return new Response(
+            createSseStream([
+              'event: error\ndata: {"code":"all_models_unavailable","message":"All models rate-limited"}\n\n',
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } }
+          );
+        }
+        if (streamScenario === "edit-error-before-meta") {
+          serverMessages = [
+            {
+              id: "u-server-edited",
+              conversation_id: "conv-post",
+              role: "user",
+              content: "Question éditée",
+              created_at: nowIso,
+              attachments: [attachment],
+            },
+          ];
+          return new Response(
+            createSseStream([
+              'event: error\ndata: {"code":"all_models_unavailable","message":"Quota exhausted"}\n\n',
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } }
+          );
+        }
+        serverMessages = [
+          ...serverMessages,
+          {
+            id: "u-server-aborted",
+            conversation_id: "conv-post",
+            role: "user",
+            content: "Question interrompue avant meta",
+            created_at: nowIso,
+            attachments: [],
+          },
+        ];
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            });
+            notifyStreamOpened();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      if (url.endsWith("/api/conversations/conv-post/messages/a-old/regenerate")) {
+        serverMessages = serverMessages.filter((m) => m.id !== "a-old");
+        return new Response(
+          createSseStream([
+            'event: error\ndata: {"code":"all_models_unavailable","message":"Regen failed"}\n\n',
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const { result } = renderHook(() => useChatSession());
+    await waitFor(() => expect(result.current.personas).toHaveLength(2));
+
+    await act(async () => {
+      await result.current.uploadFiles([
+        new File(["%PDF-1.4"], "rapport.pdf", { type: "application/pdf" }),
+      ]);
+    });
+    expect(result.current.pendingAttachments).toHaveLength(1);
+
+    await act(async () => {
+      await result.current.sendMessage("Analyse ce fichier");
+    });
+    expect(result.current.pendingAttachments).toHaveLength(0);
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u-server-1"]);
+    expect(result.current.errorMessage).toBe("All models rate-limited");
+
+    streamScenario = "edit-error-before-meta";
+    await act(async () => {
+      await result.current.sendMessage("Question éditée", {
+        replaceMessageId: "u-server-1",
+        attachmentsOverride: [attachment],
+      });
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u-server-edited"]);
+    expect(result.current.errorMessage).toBe("Quota exhausted");
+
+    serverMessages = [
+      ...serverMessages,
+      {
+        id: "a-old",
+        conversation_id: "conv-post",
+        role: "assistant",
+        content: "Ancienne réponse",
+        created_at: nowIso,
+        attachments: [],
+      },
+    ];
+    await act(async () => {
+      await result.current.selectConversation("conv-post");
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u-server-edited", "a-old"]);
+
+    await act(async () => {
+      await result.current.regenerateReply("a-old");
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u-server-edited"]);
+    expect(result.current.errorMessage).toBe("Regen failed");
+
+    streamScenario = "abort-after-open";
+    const openedPromise = new Promise<void>((resolve) => {
+      notifyStreamOpened = resolve;
+    });
+    let abortablePromise!: Promise<void>;
+    await act(async () => {
+      abortablePromise = result.current.sendMessage("Question interrompue avant meta");
+      await openedPromise;
+      await new Promise((r) => setTimeout(r, 0));
+      result.current.stopStreaming();
+      await abortablePromise;
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual([
+      "u-server-edited",
+      "u-server-aborted",
+    ]);
+    expect(result.current.isStreaming).toBe(false);
+  });
+
+  it("blocks concurrent sendMessage and regenerateReply re-entry and prevents stale mount fetchConversations from overwriting created conversations", async () => {
+    const nowIso = new Date().toISOString();
+    let resolveInitialList!: (res: Response) => void;
+    let resolveCreate!: (res: Response) => void;
+    let createCalls = 0;
+    let regenCalls = 0;
+    let initialListCalls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && (!init?.method || init.method === "GET")) {
+        initialListCalls += 1;
+        if (initialListCalls === 1) {
+          return await new Promise<Response>((resolve) => {
+            resolveInitialList = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: "conv-once",
+              title: "Nouvelle conversation",
+              persona_id: "general",
+              system_prompt: null,
+              model_id: "auto",
+              created_at: nowIso,
+              updated_at: nowIso,
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/conversations") && init?.method === "POST") {
+        createCalls += 1;
+        return await new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+          resolveCreate = resolve;
+        });
+      }
+      if (url.endsWith("/api/conversations/conv-once/messages/stream")) {
+        return new Response(
+          createSseStream([
+            'event: meta\ndata: {"conversation_id":"conv-once","user_message_id":"u-once","assistant_message_id":"a-once","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+            'event: token\ndata: {"text":"Réponse unique"}\n\n',
+            'event: done\ndata: {"conversation_id":"conv-once","message_id":"a-once","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n',
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-once/messages/a-once/regenerate")) {
+        regenCalls += 1;
+        return new Response(
+          createSseStream([
+            'event: meta\ndata: {"conversation_id":"conv-once","user_message_id":"u-once","assistant_message_id":"a-once-2","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+            'event: token\ndata: {"text":"Régénérée"}\n\n',
+            'event: done\ndata: {"conversation_id":"conv-once","message_id":"a-once-2","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n',
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const { result } = renderHook(() => useChatSession());
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    await act(async () => {
+      p1 = result.current.sendMessage("Prompt double-cliqué");
+      p2 = result.current.sendMessage("Prompt double-cliqué");
+    });
+
+    expect(createCalls).toBe(1);
+    expect(result.current.isStreaming).toBe(true);
+
+    await act(async () => {
+      resolveCreate(
+        new Response(
+          JSON.stringify({
+            id: "conv-once",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: nowIso,
+            updated_at: nowIso,
+          }),
+          { status: 201 }
+        )
+      );
+      await Promise.all([p1, p2]);
+    });
+
+    expect(result.current.conversations.map((c) => c.id)).toEqual(["conv-once"]);
+
+    await act(async () => {
+      resolveInitialList(new Response(JSON.stringify([]), { status: 200 }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(result.current.conversations.map((c) => c.id)).toEqual(["conv-once"]);
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u-once", "a-once"]);
+
+    await act(async () => {
+      const r1 = result.current.regenerateReply("a-once");
+      const r2 = result.current.regenerateReply("a-once");
+      await Promise.all([r1, r2]);
+    });
+
+    expect(regenCalls).toBe(1);
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u-once", "a-once-2"]);
+  });
+});
+
+describe("MarkdownRenderer monochrome KaTeX error handling", () => {
+  it("renders malformed LaTeX errors in monochrome ink rather than red", () => {
+    const parseErrorRender = render(<MarkdownRenderer content={"$\\frac{1}{$"} />);
+    const katexError = parseErrorRender.container.querySelector(".katex-error") as HTMLElement | null;
+    expect(katexError).not.toBeNull();
+    expect(katexError?.style.color).toBe("rgb(22, 22, 22)");
+
+    const unknownMacroRender = render(<MarkdownRenderer content={"$\\invalidmacro{1}$"} />);
+    const coloredErrorNode = unknownMacroRender.container.querySelector(
+      '[style*="color"]'
+    ) as HTMLElement | null;
+    expect(coloredErrorNode).not.toBeNull();
+    expect(coloredErrorNode?.style.color).toBe("rgb(22, 22, 22)");
+    expect(unknownMacroRender.container.innerHTML).not.toContain("#cc0000");
+  });
+});
+
+
+describe("MessageItem and Sidebar interactions", () => {
+  it("supports inline user message edit and assistant regenerate actions", async () => {
+    const user = userEvent.setup();
+    const onEdit = vi.fn();
+    const onRegenerate = vi.fn();
+
+    render(
+      <div>
+        <MessageItem
+          message={{
+            id: "u-1",
+            conversation_id: "c-1",
+            role: "user",
+            content: "Question initiale",
+            created_at: new Date().toISOString(),
+            attachments: [],
+          }}
+          isStreamingGlobal={false}
+          onEditUserMessage={onEdit}
+          onRegenerateAssistant={onRegenerate}
+        />
+        <MessageItem
+          message={{
+            id: "a-1",
+            conversation_id: "c-1",
+            role: "assistant",
+            content: "```python\nprint('ok')\n```",
+            model_used: "gemini-3.5-flash-lite",
+            created_at: new Date().toISOString(),
+            attachments: [],
+          }}
+          isStreamingGlobal={false}
+          onEditUserMessage={onEdit}
+          onRegenerateAssistant={onRegenerate}
+        />
+      </div>
+    );
+
+    await user.click(screen.getByRole("button", { name: "Modifier le message" }));
+    const editArea = screen.getByLabelText("Modifier votre message");
+    await user.clear(editArea);
+    await user.type(editArea, "Question modifiée");
+    await user.click(screen.getByRole("button", { name: "Enregistrer et relancer" }));
+    expect(onEdit).toHaveBeenCalledWith("u-1", "Question modifiée", []);
+
+    await user.click(screen.getByRole("button", { name: "Régénérer la réponse" }));
+    expect(onRegenerate).toHaveBeenCalledWith("a-1");
+    expect(screen.getByText("python")).toBeInTheDocument();
+  });
+
+  it("groups conversations by date and handles rename and delete in Sidebar", async () => {
+    const user = userEvent.setup();
+    const onRename = vi.fn();
+    const onDelete = vi.fn();
+
+    const now = new Date();
+    const tenDaysAgo = new Date(now.getTime() - 10 * 24 * 60 * 60 * 1000);
+
+    render(
+      <Sidebar
+        isOpen={true}
+        conversations={[
+          {
+            id: "c-today",
+            title: "Note du jour",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: now.toISOString(),
+            updated_at: now.toISOString(),
+          },
+          {
+            id: "c-old",
+            title: "Archive ancienne",
+            persona_id: "academic",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: tenDaysAgo.toISOString(),
+            updated_at: tenDaysAgo.toISOString(),
+          },
+        ]}
+        activeConversationId="c-today"
+        searchQuery=""
+        onSearchChange={vi.fn()}
+        onNewChat={vi.fn()}
+        onSelectConversation={vi.fn()}
+        onRenameConversation={onRename}
+        onDeleteConversation={onDelete}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Today")).toBeInTheDocument();
+    expect(screen.getByText("Older")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Renommer Note du jour" }));
+    const titleInput = screen.getByLabelText("Nouveau titre de la conversation");
+    await user.clear(titleInput);
+    await user.type(titleInput, "Synthèse mise à jour{Enter}");
+    expect(onRename).toHaveBeenCalledWith("c-today", "Synthèse mise à jour");
+
+    await user.click(screen.getByRole("button", { name: "Supprimer Archive ancienne" }));
+    expect(onDelete).toHaveBeenCalledWith("c-old");
+  });
+});

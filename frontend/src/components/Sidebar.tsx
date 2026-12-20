@@ -1,0 +1,215 @@
+import { Check, PanelLeftClose, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { useState } from "react";
+import { groupConversationsByDate } from "../lib/dates";
+import type { ConversationSummary } from "../types/chat";
+
+interface SidebarProps {
+  isOpen: boolean;
+  conversations: ConversationSummary[];
+  activeConversationId: string | null;
+  searchQuery: string;
+  onSearchChange: (q: string) => void;
+  onNewChat: () => void;
+  onSelectConversation: (id: string) => void;
+  onRenameConversation: (id: string, title: string) => void;
+  onDeleteConversation: (id: string) => void;
+  onClose: () => void;
+}
+
+export function Sidebar({
+  isOpen,
+  conversations,
+  activeConversationId,
+  searchQuery,
+  onSearchChange,
+  onNewChat,
+  onSelectConversation,
+  onRenameConversation,
+  onDeleteConversation,
+  onClose,
+}: SidebarProps) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+
+  if (!isOpen) return null;
+
+  const groups = groupConversationsByDate(conversations);
+
+  const commitRename = (id: string) => {
+    const trimmed = editTitle.trim();
+    setEditingId(null);
+    if (trimmed) {
+      onRenameConversation(id, trimmed);
+    }
+  };
+
+  return (
+    <aside
+      aria-label="Historique des conversations"
+      className="fixed inset-y-0 left-0 z-30 flex w-72 shrink-0 flex-col bg-[#F6F6F6] md:static md:z-auto"
+    >
+      <div className="flex items-center justify-between px-4 pt-4 pb-3">
+        <div className="flex items-center gap-2.5">
+          <span className="inline-block h-4 w-1 bg-[#000000]" aria-hidden="true" />
+          <span className="text-sm font-bold tracking-tight text-[#000000]">Marianne Chat</span>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Replier la barre latérale"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-[2px] text-[#161616] hover:bg-[#EEEEEE] transition-colors cursor-pointer"
+        >
+          <PanelLeftClose className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="px-4 pb-3 space-y-2.5">
+        <button
+          type="button"
+          onClick={onNewChat}
+          className="flex w-full items-center justify-center gap-2 rounded-[2px] bg-[#000000] px-3.5 py-2.5 text-sm font-medium text-[#FFFFFF] hover:bg-[#2A2A2A] transition-colors cursor-pointer"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Nouvelle conversation</span>
+        </button>
+
+        <div className="relative flex items-center bg-[#FFFFFF] rounded-[2px]">
+          <Search
+            className="pointer-events-none ml-3 h-3.5 w-3.5 shrink-0 text-[#555555]"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Rechercher…"
+            aria-label="Rechercher dans les conversations"
+            className="w-full bg-transparent px-2.5 py-2 text-xs text-[#161616] placeholder:text-[#666666] border-0 focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => onSearchChange("")}
+              aria-label="Effacer la recherche"
+              className="mr-1.5 inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-[#555555] hover:bg-[#EEEEEE] hover:text-[#000000] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <nav className="flex-1 overflow-y-auto px-3 pb-4 space-y-5">
+        {groups.length === 0 ? (
+          <p className="px-2 py-6 text-xs text-[#666666]">
+            {searchQuery ? "Aucune conversation trouvée." : "Aucune conversation pour le moment."}
+          </p>
+        ) : (
+          groups.map((group) => (
+            <div key={group.label}>
+              <h2 className="mb-1.5 px-2 text-[11px] font-bold uppercase tracking-wider text-[#555555]">
+                {group.label}
+              </h2>
+              <ul className="space-y-0.5 list-none m-0 p-0">
+                {group.items.map((conv) => {
+                  const isActive = conv.id === activeConversationId;
+                  const isEditing = editingId === conv.id;
+
+                  if (isEditing) {
+                    return (
+                      <li key={conv.id} className="flex items-center gap-1 rounded-[2px] bg-[#FFFFFF] px-2 py-1.5">
+                        <input
+                          type="text"
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") commitRename(conv.id);
+                            if (e.key === "Escape") setEditingId(null);
+                          }}
+                          autoFocus
+                          aria-label="Nouveau titre de la conversation"
+                          className="min-w-0 flex-1 bg-transparent text-xs text-[#161616] border-0 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => commitRename(conv.id)}
+                          aria-label="Valider le titre"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-[2px] bg-[#000000] text-[#FFFFFF] cursor-pointer"
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          aria-label="Annuler le renommage"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-[#555555] hover:bg-[#EEEEEE] cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </li>
+                    );
+                  }
+
+                  return (
+                    <li
+                      key={conv.id}
+                      className={`group flex items-center rounded-[2px] transition-colors ${
+                        isActive
+                          ? "bg-[#000000] text-[#FFFFFF]"
+                          : "text-[#161616] hover:bg-[#EEEEEE]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectConversation(conv.id)}
+                        className="min-w-0 flex-1 truncate px-2.5 py-2 text-left text-xs font-medium cursor-pointer"
+                        title={conv.title}
+                      >
+                        {conv.title}
+                      </button>
+                      <div
+                        className={`flex shrink-0 items-center pr-1 transition-opacity ${
+                          isActive
+                            ? "opacity-100"
+                            : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(conv.id);
+                            setEditTitle(conv.title);
+                          }}
+                          aria-label={`Renommer ${conv.title}`}
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded-[2px] cursor-pointer ${
+                            isActive
+                              ? "text-[#FFFFFF] hover:bg-[#2A2A2A]"
+                              : "text-[#555555] hover:bg-[#E5E5E5] hover:text-[#000000]"
+                          }`}
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteConversation(conv.id)}
+                          aria-label={`Supprimer ${conv.title}`}
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded-[2px] cursor-pointer ${
+                            isActive
+                              ? "text-[#FFFFFF] hover:bg-[#2A2A2A]"
+                              : "text-[#555555] hover:bg-[#E5E5E5] hover:text-[#000000]"
+                          }`}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))
+        )}
+      </nav>
+    </aside>
+  );
+}
