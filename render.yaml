@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: marianne-chat-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      - key: DATABASE_URL
+        value: "sqlite+aiosqlite:////app/data/marianne_chat.db"
+      - key: UPLOAD_DIR
+        value: "/app/uploads"
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "15"
+      - key: RATE_LIMIT_PER_DAY
+        value: "100"
+      - key: MAX_UPLOAD_MB
+        value: "10"
+      - key: CORS_ORIGINS
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

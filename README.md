@@ -18,19 +18,23 @@ Marianne Chat follows a strict editorial monochrome discipline inspired by the F
 
 ## Architecture Overview
 
+See [docs/architecture.md](docs/architecture.md) for the full system architecture diagram, security model (zero-auth session isolation, trusted-proxy IP rate limiting, security headers), and free-tier deployment checklist.
+
 ```
 marianne-chat/
-├── backend/                     # Python 3.12+, FastAPI, SQLAlchemy 2.0 async + aiosqlite
+├── .github/workflows/ci.yml     # GitHub Actions CI (backend uv/ruff/pytest + frontend checks/build)
+├── backend/                     # Python 3.12+, uv, FastAPI, SQLAlchemy 2.0 async + aiosqlite
 │   ├── app/
 │   │   ├── api/routes/          # REST + SSE endpoints (meta, conversations, files, chat)
 │   │   ├── core/                # Config, personas, sliding-window IP rate limiter, visitor session
 │   │   ├── db/                  # Async SQLite engine & ORM models (conversations, messages, attachments)
 │   │   ├── schemas/             # Pydantic request/response contracts
 │   │   ├── services/            # Google GenAI streaming fallback client & file validator/extractor
-│   │   └── main.py              # FastAPI application factory & lifespan
+│   │   └── main.py              # FastAPI application factory, security headers middleware & lifespan
 │   ├── tests/                   # Offline pytest + httpx suite with mocked Gemini streaming client
-│   ├── Dockerfile
-│   └── pyproject.toml
+│   ├── Dockerfile               # Deterministic uv-backed non-root container with healthcheck
+│   ├── pyproject.toml
+│   └── uv.lock                  # Locked Python dependency graph
 ├── frontend/                    # React 19, Vite, TypeScript, Tailwind CSS v4
 │   ├── src/
 │   │   ├── components/          # Sidebar, TopBar, WelcomeScreen, MessageList, MessageItem, MarkdownRenderer, Composer
@@ -39,7 +43,12 @@ marianne-chat/
 │   │   ├── styles/              # dsfr-monochrome.css design system
 │   │   └── test/                # Vitest + Testing Library test suite
 │   ├── Dockerfile               # Multi-stage build + SSE-friendly nginx /api proxy
-│   └── nginx.conf
+│   ├── nginx.conf
+│   └── vercel.json              # Vercel SPA rewrites & security headers
+├── docs/
+│   └── architecture.md          # Mermaid architecture diagram, security model & deployment checklist
+├── Makefile                     # Root shortcuts (install, dev-backend, dev-frontend, test, lint, docker-up)
+├── render.yaml                  # 1-click Render Blueprint (free Docker web service)
 └── docker-compose.yml           # Single-command local stack
 ```
 
@@ -73,22 +82,33 @@ When a selected or primary model returns `429` (quota), `503` / `5xx`, `404`, or
 
 ### Prerequisites
 
-- Python 3.12+
+- Python 3.12+ and [`uv`](https://docs.astral.sh/uv/)
 - Node.js 22+ and npm
 - A free Google AI Studio API key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
 
-### 1. Backend
+### Quick Start (`Makefile`)
+
+```bash
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env
+# Edit backend/.env and set GEMINI_API_KEY=<your-key>
+
+make install        # Sync backend (uv.lock) and frontend (npm ci)
+make dev-backend    # FastAPI on http://127.0.0.1:8000 (auto-reload)
+make dev-frontend   # Vite on http://localhost:5173 (in a second terminal)
+```
+
+Available `Makefile` targets: `make install`, `make dev-backend`, `make dev-frontend`, `make test`, `make lint`, and `make docker-up`.
+
+### 1. Backend (`uv`)
 
 ```bash
 cd backend
 cp .env.example .env
 # Edit .env and set GEMINI_API_KEY=<your-key>
 
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-
-uvicorn app.main:app --reload --port 8000
+uv sync --extra dev --frozen
+uv run uvicorn app.main:app --reload --port 8000
 ```
 
 ### 2. Frontend
@@ -96,7 +116,7 @@ uvicorn app.main:app --reload --port 8000
 ```bash
 cd frontend
 cp .env.example .env
-npm install
+npm ci
 npm run dev
 ```
 
@@ -105,7 +125,7 @@ Open [http://localhost:5173](http://localhost:5173). Vite proxies `/api/*` direc
 ### 3. Single-Command Docker Compose
 
 ```bash
-GEMINI_API_KEY=your-google-ai-studio-api-key docker compose up --build
+GEMINI_API_KEY=your-google-ai-studio-api-key make docker-up
 ```
 
 Open [http://localhost:8080](http://localhost:8080).
@@ -114,44 +134,35 @@ Open [http://localhost:8080](http://localhost:8080).
 
 ## Testing & Verification
 
-All automated tests run completely offline without requiring a live `GEMINI_API_KEY`:
+All automated tests run completely offline without requiring a live `GEMINI_API_KEY` and are enforced on every pull request by [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 
 ```bash
-# Backend lint + tests
-cd backend
-.venv/bin/ruff check .
-.venv/bin/pytest -v
+# Run everything via Makefile
+make lint
+make test
 
-# Frontend typecheck, lint, unit tests, and production build
-cd frontend
-npm run typecheck
-npm run lint
-npm run test
-npm run build
+# Or individually:
+cd backend && uv run ruff check . && uv run pytest -v
+cd frontend && npm run typecheck && npm run lint && npm run test && npm run build
 ```
 
 ---
 
 ## Deployment Guide (Render + Vercel)
 
-### Backend on Render (Free Web Service)
+For the full production checklist and security model, see [docs/architecture.md](docs/architecture.md).
 
-1. Create a new **Web Service** pointing to this repository with Root Directory `backend`.
-2. Build command: `pip install .`
-3. Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-4. Set Environment Variables:
+### Backend on Render (1-Click Blueprint)
+
+1. In Render, choose **New -> Blueprint** and connect this repository. Render automatically detects [`render.yaml`](render.yaml) (`runtime: docker`, `backend/Dockerfile`, `plan: free`, `/api/health` health check, `TRUST_PROXY_HEADERS=true`, `TRUSTED_PROXY_HOPS=1`).
+2. Set the two secret/environment values prompted by the Blueprint:
    - `GEMINI_API_KEY`: your Google AI Studio API key
    - `CORS_ORIGINS`: your Vercel frontend URL (e.g. `https://marianne-chat.vercel.app`)
-   - `TRUST_PROXY_HEADERS`: `true`
-   - `TRUSTED_PROXY_HOPS`: `1`
-   - `RATE_LIMIT_PER_MINUTE`: `15`
-   - `RATE_LIMIT_PER_DAY`: `100`
-   - `MAX_UPLOAD_MB`: `10`
-5. Health check path: `/api/health`.
+3. Deploy and copy your Render URL (e.g. `https://marianne-chat-api.onrender.com`).
 
 ### Frontend on Vercel
 
-1. Import the repository in Vercel and set Root Directory to `frontend` (Framework Preset: **Vite**).
+1. Import the repository in Vercel and set Root Directory to `frontend` (Framework Preset: **Vite**). [`frontend/vercel.json`](frontend/vercel.json) automatically provides SPA fallback rewrites and HTTP security headers.
 2. Set Environment Variable:
    - `VITE_API_BASE_URL`: your Render backend URL (e.g. `https://marianne-chat-api.onrender.com`, no trailing slash).
-3. Deploy. Visitors can open the Vercel URL and start chatting immediately with zero signup.
+3. Deploy and ensure `CORS_ORIGINS` on Render matches your live Vercel URL. Visitors can open the Vercel URL and start chatting immediately with zero signup.

@@ -1,0 +1,128 @@
+# Marianne Chat — System Architecture & Deployment
+
+Marianne Chat is a zero-login, public-portfolio AI chat application built with a **React 19 + Vite + TypeScript** frontend (hosted on **Vercel**) and a **FastAPI + SQLAlchemy 2.0 async** backend (containerized with `uv` and hosted on **Render**), backed by **SQLite** and the **Google AI Studio Free Tier** with automatic multi-model failover.
+
+---
+
+## 1. System Architecture
+
+```mermaid
+flowchart LR
+    Browser["Browser (React 19 SPA)"]
+
+    subgraph Vercel["Vercel (Static Edge)"]
+        SPA["Vite Bundle + vercel.json<br/>SPA Rewrites & Security Headers"]
+    end
+
+    subgraph Render["Render (Docker Free Web Service)"]
+        Proxy["Render Reverse Proxy<br/>TLS + X-Forwarded-For"]
+        subgraph API["FastAPI Backend (uv + Python 3.12)"]
+            MW["SecurityHeadersMiddleware + CORS"]
+            Session["Zero-Auth Session<br/>X-Client-ID / HttpOnly Cookie"]
+            RL["Sliding-Window IP Rate Limiter<br/>(Trusted Proxy Hops)"]
+            Routes["REST + SSE Endpoints<br/>/api/health, /api/models,<br/>/api/conversations, /api/files, /api/chat"]
+            Files["File Processor<br/>Magic-Byte Check + pypdf"]
+            LLM["LLM Fallback Client<br/>google-genai Async Streaming"]
+        end
+        DB[("SQLite (aiosqlite)<br/>Conversations, Messages, Attachments")]
+    end
+
+    subgraph GoogleAI["Google AI Studio Free Tier"]
+        M1["1. gemini-3.5-flash-lite<br/>(Multimodal Default)"]
+        M2["2. gemini-3.1-flash-lite<br/>(Multimodal Fallback)"]
+        M3["3. gemma-4-31b-it<br/>(High-Quota Text Fallback)"]
+        M4["4. gemma-4-26b-a4b-it<br/>(Lightweight Text Fallback)"]
+        M1 -. "429 / 5xx / timeout" .-> M2
+        M2 -. "429 / 5xx / timeout" .-> M3
+        M3 -. "429 / 5xx / timeout" .-> M4
+    end
+
+    Browser -- "HTTPS (static assets)" --> SPA
+    Browser -- "HTTPS REST & SSE<br/>X-Client-ID" --> Proxy
+    Proxy --> MW --> Routes
+    Routes --- Session
+    Routes --- RL
+    Routes --- Files
+    Routes --> DB
+    Routes --> LLM
+    LLM -- "Streaming API" --> M1
+```
+
+### Key Architectural Choices
+
+- **Deterministic Python Packaging (`uv`)**: Dependencies are locked in `backend/uv.lock` and installed identically across local development, GitHub Actions CI, and the `backend/Dockerfile` (`uv sync --frozen --no-dev`), eliminating drift between environments.
+- **Pure ASGI Security Headers**: `SecurityHeadersMiddleware` in `backend/app/main.py` operates directly on ASGI `http.response.start` messages instead of Starlette's `BaseHTTPMiddleware`, guaranteeing zero buffering overhead for `text/event-stream` SSE responses while attaching `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, and `Permissions-Policy` to every response (including errors and CORS preflights).
+- **Automatic Free-Tier Failover**: Before the first token is emitted, `LLMService` catches `429` quota exhaustion, `5xx` upstream errors, `404` model unavailability, and first-token timeouts, transparently stepping down the fallback chain (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite` -> `gemma-4-31b-it` -> `gemma-4-26b-a4b-it`). When falling back to text-only Gemma models, uploaded PDFs/documents are automatically supplied via `pypdf`-extracted text.
+
+---
+
+## 2. Security Model
+
+### Zero-Auth Multi-Visitor Isolation
+
+Visitors can chat immediately with zero registration, while conversations remain isolated per browser:
+
+1. The frontend generates a persistent anonymous client identifier stored in `localStorage` and sends it on every API request via the `X-Client-ID` header (validated against `^[a-zA-Z0-9_-]{8,64}$`).
+2. `resolve_client_id()` in `backend/app/core/session.py` mirrors a valid `X-Client-ID` into an `HttpOnly; SameSite=Lax` cookie (`marianne_client_id`). For raw API clients that send neither header nor cookie, the backend generates a UUIDv4 and persists it in the cookie.
+3. Every conversation, message, and attachment query is strictly scoped by `client_id`, preventing two visitors behind the same NAT or office Wi-Fi from accessing each other's history.
+
+### Trusted-Proxy IP Rate Limiting
+
+To protect free-tier Google AI Studio quotas without requiring accounts:
+
+- `SlidingWindowRateLimiter` (`backend/app/core/rate_limit.py`) enforces per-minute (`RATE_LIMIT_PER_MINUTE`, default `15`) and per-day (`RATE_LIMIT_PER_DAY`, default `100`) sliding windows in memory with bounded key eviction (`max_tracked_keys=10_000`) to prevent unbounded memory growth.
+- When limits are exceeded, the API returns `HTTP 429` with a `Retry-After` header (exposed through CORS `expose_headers`).
+- **Spoofing protection**: `extract_client_ip()` ignores `X-Forwarded-For` and `X-Real-IP` by default (`TRUST_PROXY_HEADERS=false`). On Render or behind nginx, set `TRUST_PROXY_HEADERS=true` and `TRUSTED_PROXY_HOPS=1` so the limiter reads the hop appended by the trusted reverse proxy (`hops[-TRUSTED_PROXY_HOPS]`) rather than a client-forged leftmost header entry.
+
+### Defense-in-Depth Controls
+
+- **HTTP Security Headers** (set on both Vercel static responses and FastAPI API responses):
+  - `X-Content-Type-Options: nosniff`
+  - `Referrer-Policy: strict-origin-when-cross-origin`
+  - `X-Frame-Options: DENY`
+  - `Permissions-Policy: camera=(), microphone=(), geolocation=()`
+- **Upload Validation**: Attachments are size-capped (`MAX_UPLOAD_MB`, default `10 MB`) and validated by file magic bytes (`PNG`, `JPEG`, `WEBP`, `PDF`, UTF-8 text) before storage.
+- **Non-Root Container Runtime**: `backend/Dockerfile` runs Uvicorn as an unprivileged `appuser` (UID `1000`) and includes a built-in container `HEALTHCHECK` against `/api/health`.
+
+---
+
+## 3. Free-Tier Deployment Checklist (Render + Vercel)
+
+### Step 1: Obtain a Google AI Studio API Key
+
+1. Create a free API key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
+2. Never commit `.env` files to Git; only `.env.example` templates belong in the repository.
+
+### Step 2: Deploy the Backend on Render (Blueprint)
+
+This repository includes a root `render.yaml` Blueprint pre-configured for the Render free Docker tier:
+
+1. In the Render dashboard, select **New -> Blueprint** and connect your GitHub repository.
+2. Render automatically reads `render.yaml` (`marianne-chat-api`, `runtime: docker`, `dockerfilePath: ./backend/Dockerfile`, `dockerContext: ./backend`, `plan: free`, `healthCheckPath: /api/health`).
+3. Supply the two `sync: false` environment variables when prompted:
+   - `GEMINI_API_KEY`: your Google AI Studio API key.
+   - `CORS_ORIGINS`: your Vercel production URL (initially you can set a placeholder, then update it right after Step 3, e.g. `https://marianne-chat.vercel.app`).
+4. Confirm `TRUST_PROXY_HEADERS=true` and `TRUSTED_PROXY_HOPS=1` remain set (already defined in `render.yaml`).
+5. Wait for the first build to pass the `/api/health` check and copy your Render service URL (e.g. `https://marianne-chat-api.onrender.com`).
+
+> **Note on Render Free Tier:** Free web services spin down after 15 minutes of inactivity and use an ephemeral filesystem (SQLite data resets on redeploy/restart), which is ideal for a zero-cost portfolio demo.
+
+### Step 3: Deploy the Frontend on Vercel
+
+1. In the Vercel dashboard, click **Add New -> Project** and import the repository.
+2. Configure the project:
+   - **Root Directory**: `frontend`
+   - **Framework Preset**: `Vite`
+3. Add the environment variable:
+   - `VITE_API_BASE_URL`: your Render backend URL with **no trailing slash** (e.g. `https://marianne-chat-api.onrender.com`).
+4. Deploy. `frontend/vercel.json` automatically configures SPA fallback rewrites (`/(.*)` -> `/index.html`) and security response headers.
+
+### Step 4: Wire CORS & Verify Production
+
+1. Copy your live Vercel URL (e.g. `https://marianne-chat.vercel.app`) into the Render service's `CORS_ORIGINS` environment variable (comma-separated if you also attach a custom domain) and let Render redeploy.
+2. Verify the backend health endpoint and security headers:
+   ```bash
+   curl -i https://marianne-chat-api.onrender.com/api/health
+   ```
+   Confirm `200 OK`, `"status": "ok"`, `"api_key_configured": true`, and the four security headers (`X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`).
+3. Open your Vercel URL in a private browser window and send a test prompt to confirm SSE streaming works end-to-end.

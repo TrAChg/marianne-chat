@@ -3,6 +3,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.routes import chat, conversations, files, meta
 from app.core.config import Settings, get_settings
@@ -10,6 +12,34 @@ from app.core.rate_limit import SlidingWindowRateLimiter
 from app.db.database import DatabaseManager
 from app.services.file_processor import FileProcessor
 from app.services.llm_client import LLMService
+
+SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "strict-origin-when-cross-origin"),
+    ("X-Frame-Options", "DENY"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+)
+
+
+class SecurityHeadersMiddleware:
+    """Pure ASGI middleware to attach security headers without buffering SSE streams."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_security_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for name, value in SECURITY_HEADERS:
+                    headers.setdefault(name, value)
+            await send(message)
+
+        await self.app(scope, receive, send_with_security_headers)
 
 
 def create_app(
@@ -58,6 +88,7 @@ def create_app(
         allow_headers=["*"],
         expose_headers=["Retry-After"],
     )
+    application.add_middleware(SecurityHeadersMiddleware)
 
     application.include_router(meta.router)
     application.include_router(files.router)
