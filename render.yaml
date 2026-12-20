@@ -10,7 +10,7 @@ services:
       - key: TRUST_PROXY_HEADERS
         value: "true"
       - key: TRUSTED_PROXY_HOPS
-        value: "1"
+        value: "2"
       - key: DATABASE_URL
         value: "sqlite+aiosqlite:////app/data/marianne_chat.db"
       - key: UPLOAD_DIR

@@ -107,8 +107,8 @@ cd backend
 cp .env.example .env
 # Edit .env and set GEMINI_API_KEY=<your-key>
 
-uv sync --extra dev --frozen
-uv run uvicorn app.main:app --reload --port 8000
+uv sync --extra dev --locked
+uv run --frozen uvicorn app.main:app --reload --port 8000
 ```
 
 ### 2. Frontend
@@ -142,7 +142,7 @@ make lint
 make test
 
 # Or individually:
-cd backend && uv run ruff check . && uv run pytest -v
+cd backend && uv run --extra dev --frozen ruff check . && uv run --extra dev --frozen pytest -v
 cd frontend && npm run typecheck && npm run lint && npm run test && npm run build
 ```
 
@@ -154,11 +154,11 @@ For the full production checklist and security model, see [docs/architecture.md]
 
 ### Backend on Render (1-Click Blueprint)
 
-1. In Render, choose **New -> Blueprint** and connect this repository. Render automatically detects [`render.yaml`](render.yaml) (`runtime: docker`, `backend/Dockerfile`, `plan: free`, `/api/health` health check, `TRUST_PROXY_HEADERS=true`, `TRUSTED_PROXY_HOPS=1`).
+1. In Render, choose **New -> Blueprint** and connect this repository. Render automatically detects [`render.yaml`](render.yaml) (`runtime: docker`, `backend/Dockerfile`, `plan: free`, `/api/health` health check, `TRUST_PROXY_HEADERS=true`, `TRUSTED_PROXY_HOPS=2`).
 2. Set the two secret/environment values prompted by the Blueprint:
    - `GEMINI_API_KEY`: your Google AI Studio API key
    - `CORS_ORIGINS`: your Vercel frontend URL (e.g. `https://marianne-chat.vercel.app`)
-3. Deploy and copy your Render URL (e.g. `https://marianne-chat-api.onrender.com`).
+3. Deploy and copy your Render URL (e.g. `https://marianne-chat-api.onrender.com`). During M3 smoke testing on your live Render service, verify the actual `X-Forwarded-For` hop count and adjust `TRUSTED_PROXY_HOPS` if your edge path differs.
 
 ### Frontend on Vercel
 

@@ -12,21 +12,21 @@ help:
 	@echo "  make docker-up     Build and start the full stack with Docker Compose"
 
 install:
-	cd backend && $(UV) sync --extra dev --frozen
+	cd backend && $(UV) sync --extra dev --locked
 	cd frontend && npm ci
 
 dev-backend:
-	cd backend && $(UV) run uvicorn app.main:app --reload --port 8000
+	cd backend && $(UV) run --frozen uvicorn app.main:app --reload --port 8000
 
 dev-frontend:
 	cd frontend && npm run dev
 
 test:
-	cd backend && $(UV) run pytest
+	cd backend && $(UV) run --extra dev --frozen pytest
 	cd frontend && npm run test
 
 lint:
-	cd backend && $(UV) run ruff check .
+	cd backend && $(UV) run --extra dev --frozen ruff check .
 	cd frontend && npm run typecheck && npm run lint
 
 docker-up:
