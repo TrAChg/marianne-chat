@@ -33,8 +33,15 @@ export function App() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "k"
+      ) {
         e.preventDefault();
+        setIsArchitectureOpen(false);
+        setIsPromptDrawerOpen(false);
         if (isSidebarOpen && searchInputRef.current) {
           searchInputRef.current.focus();
           searchInputRef.current.select();
@@ -60,11 +67,8 @@ export function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isArchitectureOpen, isPromptDrawerOpen, isSidebarOpen]);
 
-  const activeConversation = session.conversations.find(
-    (c) => c.id === session.activeConversationId
-  );
   const activePersona = session.personas.find((p) => p.id === session.selectedPersonaId);
-  const conversationTitle = activeConversation?.title ?? "Nouvelle conversation";
+  const conversationTitle = session.activeConversationTitle || "Nouvelle conversation";
   const hasExportableMessages = session.messages.some((m) => m.content.trim().length > 0);
 
   const handleExportMarkdown = () => {
@@ -235,6 +239,7 @@ export function App() {
             </div>
           ) : session.messages.length === 0 ? (
             <WelcomeScreen
+              disabled={session.isWakingBackend}
               onSelectPrompt={(prompt) => {
                 void session.sendMessage(prompt);
               }}
@@ -260,6 +265,7 @@ export function App() {
           attachments={session.pendingAttachments}
           isUploading={session.isUploading}
           isStreaming={session.isStreaming}
+          isBackendWaking={session.isWakingBackend}
           onSend={(content) => {
             void session.sendMessage(content);
           }}

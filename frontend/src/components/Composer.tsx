@@ -7,6 +7,7 @@ interface ComposerProps {
   attachments: AttachmentItem[];
   isUploading: boolean;
   isStreaming: boolean;
+  isBackendWaking?: boolean;
   onSend: (content: string) => void;
   onStop: () => void;
   onUploadFiles: (files: FileList | File[]) => void;
@@ -17,6 +18,7 @@ export function Composer({
   attachments,
   isUploading,
   isStreaming,
+  isBackendWaking = false,
   onSend,
   onStop,
   onUploadFiles,
@@ -36,7 +38,7 @@ export function Composer({
 
   const submit = () => {
     const trimmed = text.trim();
-    if (!trimmed || isStreaming || isUploading) return;
+    if (!trimmed || isStreaming || isUploading || isBackendWaking) return;
     setText("");
     onSend(trimmed);
   };
@@ -50,6 +52,7 @@ export function Composer({
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    if (isUploading || isStreaming || isBackendWaking) return;
     setIsDragging(true);
   };
 
@@ -61,12 +64,13 @@ export function Composer({
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
+    if (isUploading || isStreaming || isBackendWaking) return;
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       onUploadFiles(e.dataTransfer.files);
     }
   };
 
-  const canSend = Boolean(text.trim()) && !isUploading && !isStreaming;
+  const canSend = Boolean(text.trim()) && !isUploading && !isStreaming && !isBackendWaking;
 
   return (
     <div className="mc-no-print w-full bg-[var(--mc-canvas)] px-4 sm:px-6 pt-2 pb-4">
@@ -118,6 +122,7 @@ export function Composer({
               accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.md,image/png,image/jpeg,image/webp,application/pdf,text/plain,text/markdown"
               className="hidden"
               onChange={(e) => {
+                if (isUploading || isStreaming || isBackendWaking) return;
                 if (e.target.files && e.target.files.length > 0) {
                   onUploadFiles(e.target.files);
                   e.target.value = "";
@@ -128,10 +133,10 @@ export function Composer({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={isUploading || isStreaming}
+              disabled={isUploading || isStreaming || isBackendWaking}
               aria-label="Joindre un fichier"
               title="Joindre une image (PNG, JPEG, WEBP) ou un document (PDF, TXT, MD)"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)] disabled:opacity-40 transition-colors cursor-pointer"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)] disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-not-allowed"
             >
               <Paperclip className="h-4 w-4" />
             </button>
@@ -145,7 +150,9 @@ export function Composer({
               placeholder={
                 isUploading
                   ? "Téléversement en cours…"
-                  : "Écrivez votre message ou déposez un PDF / une image…"
+                  : isBackendWaking
+                    ? "Réveil du serveur en cours… Vous pouvez déjà rédiger votre message."
+                    : "Écrivez votre message ou déposez un PDF / une image…"
               }
               aria-label="Message à envoyer"
               className="max-h-[220px] min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-[0.96875rem] leading-relaxed text-[var(--mc-ink)] placeholder:text-[var(--mc-ink-subtle)] border-0 focus:outline-none"

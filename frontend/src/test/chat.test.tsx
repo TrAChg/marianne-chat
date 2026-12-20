@@ -1077,6 +1077,7 @@ describe("MessageItem and Sidebar interactions", () => {
 
 describe("Conversation export helpers and TopBar export triggers", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -1133,8 +1134,8 @@ describe("Conversation export helpers and TopBar export triggers", () => {
     expect(markdown).toContain("Le backend FastAPI diffuse les jetons en SSE.");
   });
 
-  it("downloads a .md blob with slugified filename and wires TopBar export & print buttons", async () => {
-    const user = userEvent.setup();
+  it("downloads a .md blob with deferred object URL revocation and wires TopBar export & print buttons", async () => {
+    vi.useFakeTimers();
     const createObjectURL = vi.fn(() => "blob:mock-url");
     const revokeObjectURL = vi.fn();
     Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
@@ -1158,8 +1159,26 @@ describe("Conversation export helpers and TopBar export triggers", () => {
     expect(filename).toBe("compte-rendu-reunion.md");
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1000);
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock-url");
 
+    revokeObjectURL.mockClear();
+    clickSpy.mockImplementationOnce(() => {
+      throw new Error("click failed");
+    });
+    expect(() =>
+      downloadConversationMarkdown({
+        title: "Échec clic",
+        messages: [],
+      })
+    ).toThrow("click failed");
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock-url");
+
+    vi.useRealTimers();
+
+    const user = userEvent.setup();
     const onExportMarkdown = vi.fn();
     const onPrint = vi.fn();
     render(
@@ -1275,6 +1294,10 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
     await user.click(screen.getByRole("button", { name: "Replier la barre latérale" }));
     expect(screen.queryByLabelText("Rechercher dans les conversations")).not.toBeInTheDocument();
 
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true, altKey: true });
+    expect(screen.queryByLabelText("Rechercher dans les conversations")).not.toBeInTheDocument();
+
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     const searchInput = await screen.findByLabelText("Rechercher dans les conversations");
     expect(searchInput).toHaveFocus();
@@ -1288,14 +1311,101 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
     );
     expect(dialog).toHaveTextContent("gemini-3.5-flash-lite → gemini-3.1-flash-lite");
 
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(screen.queryByRole("dialog", { name: /À propos & Architecture/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Rechercher dans les conversations")).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Architecture" }));
+    expect(screen.getByRole("dialog", { name: /À propos & Architecture/i })).toBeInTheDocument();
+
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: /À propos & Architecture/i })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Prompt système/i }));
     expect(screen.getByLabelText("Prompt système personnalisé")).toBeInTheDocument();
 
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(screen.queryByLabelText("Prompt système personnalisé")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Rechercher dans les conversations")).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: /Prompt système/i }));
+    expect(screen.getByLabelText("Prompt système personnalisé")).toBeInTheDocument();
+
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByLabelText("Prompt système personnalisé")).not.toBeInTheDocument();
+  });
+
+  it("preserves the active conversation title for export and print when sidebar search filters it out", async () => {
+    const user = userEvent.setup();
+    const nowIso = new Date().toISOString();
+    const activeConv = {
+      id: "conv-title-keep",
+      title: "Architecture FastAPI",
+      persona_id: "general",
+      system_prompt: null,
+      model_id: "auto",
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.includes("/api/conversations?q=")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations/conv-title-keep")) {
+        return new Response(
+          JSON.stringify({
+            ...activeConv,
+            messages: [
+              {
+                id: "m-1",
+                conversation_id: activeConv.id,
+                role: "user",
+                content: "Explique SSE",
+                created_at: nowIso,
+                attachments: [],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/conversations")) {
+        return new Response(JSON.stringify([activeConv]), { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    let exportedFilename = "";
+    const createObjectURL = vi.fn(() => "blob:search-export");
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, "revokeObjectURL", { value: revokeObjectURL, configurable: true });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {
+      const anchor = document.querySelector("a[download]") as HTMLAnchorElement | null;
+      exportedFilename = anchor?.download ?? "";
+    });
+
+    const { container } = render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Architecture FastAPI" }));
+    expect(await screen.findByText("Explique SSE")).toBeInTheDocument();
+
+    const searchInput = screen.getByLabelText("Rechercher dans les conversations");
+    await user.type(searchInput, "introuvable");
+    await screen.findByText("Aucune conversation trouvée.");
+
+    const printHeader = container.querySelector(".mc-print-header");
+    expect(printHeader).toHaveTextContent("Architecture FastAPI");
+
+    await user.click(screen.getByRole("button", { name: "Exporter en Markdown" }));
+    expect(exportedFilename).toBe("architecture-fastapi.md");
   });
 
   it("renders ArchitectureDrawer standalone and closes on close button click", async () => {
@@ -1315,8 +1425,10 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
   });
 
   it("shows wake-up banner on transient 503 cold start and recovers automatically without raw errors", async () => {
+    vi.useFakeTimers();
     let healthCalls = 0;
     let allowRecovery = false;
+    const conversationUrls: string[] = [];
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -1343,6 +1455,7 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
         return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
       }
       if (url.includes("/api/conversations")) {
+        conversationUrls.push(url);
         if (!allowRecovery) {
           return new Response("Service Unavailable", { status: 503 });
         }
@@ -1351,27 +1464,46 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
       return new Response("Not Found", { status: 404 });
     });
 
-    const { result } = renderHook(() =>
-      useChatSession({ wakeSlowThresholdMs: 50, wakeRetryDelaysMs: [40, 40, 40, 40] })
-    );
+    const { result } = renderHook(() => useChatSession());
 
-    await waitFor(() => {
-      expect(result.current.isWakingBackend).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
     });
+
+    expect(result.current.isWakingBackend).toBe(true);
     expect(result.current.errorMessage).toBeNull();
+    expect(healthCalls).toBe(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+
+    expect(result.current.isWakingBackend).toBe(true);
+    expect(healthCalls).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2400);
+    });
 
     allowRecovery = true;
 
-    await waitFor(() => {
-      expect(result.current.isWakingBackend).toBe(false);
-      expect(result.current.personas).toHaveLength(2);
+    act(() => {
+      result.current.setSearchQuery("budget");
     });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect(result.current.isWakingBackend).toBe(false);
+    expect(result.current.personas).toHaveLength(2);
     expect(result.current.errorMessage).toBeNull();
-    expect(healthCalls).toBeGreaterThanOrEqual(2);
+    expect(healthCalls).toBe(2);
+    expect(conversationUrls[conversationUrls.length - 1]).toContain("?q=budget");
   });
 
-  it("displays the calm wake-up banner in App when backend cold-starts slowly and clears it on recovery", async () => {
-    let resolveHealth!: (res: Response) => void;
+  it("displays the calm wake-up banner in App, disables submission during wake-up, and clears on recovery", async () => {
+    let healthCalls = 0;
     let resolveModels!: (res: Response) => void;
     let resolvePersonas!: (res: Response) => void;
     let resolveConvs!: (res: Response) => void;
@@ -1379,8 +1511,9 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.endsWith("/api/health")) {
-        return await new Promise<Response>((resolve) => {
-          resolveHealth = resolve;
+        healthCalls += 1;
+        return new Response(JSON.stringify({ status: "ok", service: "marianne-chat" }), {
+          status: 200,
         });
       }
       if (url.endsWith("/api/models")) {
@@ -1410,20 +1543,34 @@ describe("Monochrome theme toggle, keyboard shortcuts, Architecture drawer, and 
       vi.advanceTimersByTime(1600);
     });
 
+    expect(healthCalls).toBe(0);
     expect(screen.getByText(/Réveil du serveur/i)).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
+    const textarea = screen.getByLabelText("Message à envoyer");
+    fireEvent.change(textarea, { target: { value: "Question en attente" } });
+    expect(screen.getByRole("button", { name: "Envoyer le message" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Joindre un fichier" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /Note de synthèse structurée/i })
+    ).toBeDisabled();
+
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(textarea).toHaveValue("Question en attente");
+
     await act(async () => {
-      resolveHealth(
-        new Response(JSON.stringify({ status: "ok", service: "marianne-chat" }), { status: 200 })
-      );
       resolveModels(new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 }));
       resolvePersonas(new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 }));
       resolveConvs(new Response(JSON.stringify([]), { status: 200 }));
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
     });
 
     expect(screen.queryByText(/Réveil du serveur/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Envoyer le message" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Joindre un fichier" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: /Note de synthèse structurée/i })
+    ).toBeEnabled();
   });
 });

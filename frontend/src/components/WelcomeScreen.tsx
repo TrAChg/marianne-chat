@@ -32,10 +32,11 @@ const STARTER_PROMPTS: StarterPrompt[] = [
 ];
 
 interface WelcomeScreenProps {
+  disabled?: boolean;
   onSelectPrompt: (prompt: string) => void;
 }
 
-export function WelcomeScreen({ onSelectPrompt }: WelcomeScreenProps) {
+export function WelcomeScreen({ disabled = false, onSelectPrompt }: WelcomeScreenProps) {
   return (
     <section
       aria-label="Accueil Marianne Chat"
@@ -57,8 +58,9 @@ export function WelcomeScreen({ onSelectPrompt }: WelcomeScreenProps) {
           <button
             key={item.title}
             type="button"
+            disabled={disabled}
             onClick={() => onSelectPrompt(item.prompt)}
-            className="flex flex-col items-start rounded-[2px] bg-[var(--mc-surface)] p-4 text-left hover:bg-[var(--mc-surface-strong)] transition-colors cursor-pointer"
+            className="flex flex-col items-start rounded-[2px] bg-[var(--mc-surface)] p-4 text-left hover:bg-[var(--mc-surface-strong)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >
             <span className="text-sm font-bold text-[var(--mc-ink)]">{item.title}</span>
             <span className="mt-1 text-xs leading-relaxed text-[var(--mc-ink-muted)]">

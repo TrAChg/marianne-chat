@@ -285,7 +285,8 @@
   overflow-y: hidden;
 }
 
-[data-theme="dark"] .mc-prose .katex-error {
+[data-theme="dark"] .mc-prose .katex-error,
+[data-theme="dark"] .mc-prose .katex [style*="color"] {
   color: var(--mc-ink) !important;
 }
 
@@ -363,8 +364,10 @@
   html,
   body,
   #root,
+  #root > div,
   main,
   .mc-print-scroll {
+    display: block !important;
     height: auto !important;
     overflow: visible !important;
     background-color: #ffffff !important;
@@ -392,8 +395,7 @@
 
   .mc-prose pre,
   .mc-prose table,
-  .mc-prose blockquote,
-  article {
+  .mc-prose blockquote {
     break-inside: avoid;
     page-break-inside: avoid;
   }

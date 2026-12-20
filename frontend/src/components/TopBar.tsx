@@ -75,17 +75,6 @@ export function TopBar({
     setPromptDraft(customSystemPrompt);
   }, [customSystemPrompt]);
 
-  useEffect(() => {
-    if (controlledPromptOpen !== undefined || !isPromptDrawerOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setUncontrolledPromptOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [controlledPromptOpen, isPromptDrawerOpen]);
-
   const activePersona = personas.find((p) => p.id === selectedPersonaId);
   const hasCustomPrompt = Boolean(customSystemPrompt.trim());
 

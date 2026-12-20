@@ -95,16 +95,28 @@ export function downloadConversationMarkdown(options: ExportConversationOptions)
   const markdown = buildConversationMarkdown(options);
   const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
   const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  let appended = false;
+  let clicked = false;
 
   try {
-    const link = document.createElement("a");
     link.href = url;
     link.download = filename;
     document.body.appendChild(link);
+    appended = true;
     link.click();
-    document.body.removeChild(link);
+    clicked = true;
   } finally {
-    URL.revokeObjectURL(url);
+    if (appended) {
+      document.body.removeChild(link);
+    }
+    if (clicked) {
+      window.setTimeout(() => {
+        URL.revokeObjectURL(url);
+      }, 1000);
+    } else {
+      URL.revokeObjectURL(url);
+    }
   }
 
   return filename;

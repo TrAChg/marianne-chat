@@ -30,13 +30,8 @@ function formatApiError(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
-export interface UseChatSessionOptions {
-  wakeSlowThresholdMs?: number;
-  wakeRetryDelaysMs?: number[];
-}
-
-const DEFAULT_WAKE_SLOW_THRESHOLD_MS = 1500;
-const DEFAULT_WAKE_RETRY_DELAYS_MS = [1500, 2500, 4000, 6000, 8000, 8000];
+const WAKE_SLOW_THRESHOLD_MS = 1500;
+const WAKE_RETRY_DELAYS_MS = [1500, 2500, 4000, 6000, 8000, 8000];
 
 function waitWithSignal(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -56,26 +51,13 @@ function waitWithSignal(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-async function probeHealthAllowing404(signal: AbortSignal): Promise<void> {
-  try {
-    await fetchHealth(signal);
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 404) {
-      return;
-    }
-    throw err;
-  }
-}
-
-export function useChatSession(options?: UseChatSessionOptions) {
-  const wakeSlowThresholdMs = options?.wakeSlowThresholdMs ?? DEFAULT_WAKE_SLOW_THRESHOLD_MS;
-  const wakeRetryDelaysMs = options?.wakeRetryDelaysMs ?? DEFAULT_WAKE_RETRY_DELAYS_MS;
-
+export function useChatSession() {
   const [modelsCatalog, setModelsCatalog] = useState<ModelsCatalog | null>(null);
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [activeConversationTitle, setActiveConversationTitle] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [selectedModelId, setSelectedModelId] = useState("auto");
   const [selectedPersonaId, setSelectedPersonaId] = useState("general");
@@ -95,11 +77,11 @@ export function useChatSession(options?: UseChatSessionOptions) {
   const isStreamingRef = useRef(false);
   const loadAbortControllerRef = useRef<AbortController | null>(null);
   const isFirstSearchEffectRef = useRef(true);
-  const wakeRetryDelaysRef = useRef(wakeRetryDelaysMs);
-  wakeRetryDelaysRef.current = wakeRetryDelaysMs;
   const loadSeqRef = useRef(0);
   const streamSeqRef = useRef(0);
   const listSeqRef = useRef(0);
+  const activeConversationIdRef = useRef(activeConversationId);
+  activeConversationIdRef.current = activeConversationId;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const fallbackNoticeRef = useRef(fallbackNotice);
@@ -128,12 +110,11 @@ export function useChatSession(options?: UseChatSessionOptions) {
   useEffect(() => {
     let active = true;
     const bootController = new AbortController();
-    const retryDelays = wakeRetryDelaysRef.current;
     let slowTimer: number | null = window.setTimeout(() => {
       if (active) {
         setIsWakingBackend(true);
       }
-    }, wakeSlowThresholdMs);
+    }, WAKE_SLOW_THRESHOLD_MS);
 
     const clearSlowTimer = () => {
       if (slowTimer !== null) {
@@ -146,14 +127,14 @@ export function useChatSession(options?: UseChatSessionOptions) {
       setWakeFailed(false);
       setWakeAttempt(0);
 
-      for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      for (let attempt = 0; attempt <= WAKE_RETRY_DELAYS_MS.length; attempt += 1) {
         if (!active || bootController.signal.aborted) return;
 
         if (attempt > 0) {
           setIsWakingBackend(true);
           setWakeAttempt(attempt);
           try {
-            await waitWithSignal(retryDelays[attempt - 1], bootController.signal);
+            await waitWithSignal(WAKE_RETRY_DELAYS_MS[attempt - 1], bootController.signal);
           } catch {
             return;
           }
@@ -164,16 +145,13 @@ export function useChatSession(options?: UseChatSessionOptions) {
 
         try {
           if (attempt > 0) {
-            await probeHealthAllowing404(bootController.signal);
+            await fetchHealth(bootController.signal);
           }
 
-          const [, catalog, personaList, convList] = await Promise.all([
-            attempt === 0
-              ? probeHealthAllowing404(bootController.signal)
-              : Promise.resolve(),
+          const [catalog, personaList, convList] = await Promise.all([
             fetchModels(bootController.signal),
             fetchPersonas(bootController.signal),
-            fetchConversations(undefined, bootController.signal),
+            fetchConversations(searchQueryRef.current, bootController.signal),
           ]);
 
           if (!active) return;
@@ -194,7 +172,7 @@ export function useChatSession(options?: UseChatSessionOptions) {
 
           if (isTransientWakeupError(err)) {
             clearSlowTimer();
-            if (attempt < retryDelays.length) {
+            if (attempt < WAKE_RETRY_DELAYS_MS.length) {
               setIsWakingBackend(true);
               continue;
             }
@@ -220,7 +198,7 @@ export function useChatSession(options?: UseChatSessionOptions) {
       clearSlowTimer();
       bootController.abort();
     };
-  }, [bootGeneration, wakeSlowThresholdMs]);
+  }, [bootGeneration]);
 
   useEffect(() => {
     if (isFirstSearchEffectRef.current) {
@@ -255,7 +233,9 @@ export function useChatSession(options?: UseChatSessionOptions) {
     isStreamingRef.current = false;
     setIsLoadingConversation(false);
     setIsStreaming(false);
+    activeConversationIdRef.current = null;
     setActiveConversationId(null);
+    setActiveConversationTitle(null);
     setMessages([]);
     setPendingAttachments([]);
     setFallbackNotice(null);
@@ -280,7 +260,9 @@ export function useChatSession(options?: UseChatSessionOptions) {
       if (loadSeqRef.current !== requestSeq) {
         return;
       }
+      activeConversationIdRef.current = detail.id;
       setActiveConversationId(detail.id);
+      setActiveConversationTitle(detail.title);
       setMessages(detail.messages);
       setSelectedModelId(detail.model_id);
       setSelectedPersonaId(detail.persona_id);
@@ -325,6 +307,9 @@ export function useChatSession(options?: UseChatSessionOptions) {
       setConversations((prev) =>
         prev.map((c) => (c.id === conversationId ? { ...c, ...updated } : c))
       );
+      if (activeConversationIdRef.current === conversationId) {
+        setActiveConversationTitle(updated.title);
+      }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Échec du renommage.");
     }
@@ -440,6 +425,9 @@ export function useChatSession(options?: UseChatSessionOptions) {
         ) {
           return;
         }
+        if (activeConversationIdRef.current === detail.id) {
+          setActiveConversationTitle(detail.title);
+        }
         setMessages(detail.messages);
       } catch {
         return;
@@ -496,7 +484,9 @@ export function useChatSession(options?: UseChatSessionOptions) {
             return;
           }
           conversationId = created.id;
+          activeConversationIdRef.current = created.id;
           setActiveConversationId(created.id);
+          setActiveConversationTitle(created.title);
           listSeqRef.current += 1;
           setConversations((prev) => [created, ...prev]);
         }
@@ -616,6 +606,9 @@ export function useChatSession(options?: UseChatSessionOptions) {
               setConversations((prev) =>
                 prev.map((c) => (c.id === conversation_id ? { ...c, title } : c))
               );
+              if (activeConversationIdRef.current === conversation_id) {
+                setActiveConversationTitle(title);
+              }
             },
             onDone: (done) => {
               if (!isCurrentStream()) return;
@@ -933,6 +926,7 @@ export function useChatSession(options?: UseChatSessionOptions) {
     searchQuery,
     setSearchQuery,
     activeConversationId,
+    activeConversationTitle,
     messages,
     selectedModelId,
     selectedPersonaId,
@@ -943,7 +937,7 @@ export function useChatSession(options?: UseChatSessionOptions) {
     isLoadingConversation,
     isWakingBackend,
     wakeAttempt,
-    wakeMaxAttempts: wakeRetryDelaysMs.length,
+    wakeMaxAttempts: WAKE_RETRY_DELAYS_MS.length,
     wakeFailed,
     retryBackendBoot,
     fallbackNotice,
