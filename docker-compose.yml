@@ -8,11 +8,13 @@ services:
       DATABASE_URL: sqlite+aiosqlite:////app/data/marianne_chat.db
       UPLOAD_DIR: /app/uploads
       CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173
+      TRUST_PROXY_HEADERS: "true"
+      TRUSTED_PROXY_HOPS: 1
       RATE_LIMIT_PER_MINUTE: 15
       RATE_LIMIT_PER_DAY: 100
       MAX_UPLOAD_MB: 10
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - marianne_data:/app/data
       - marianne_uploads:/app/uploads

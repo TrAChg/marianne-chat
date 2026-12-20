@@ -95,8 +95,11 @@ export function createConversation(payload?: {
   });
 }
 
-export function fetchConversation(conversationId: string): Promise<ConversationDetail> {
-  return requestJson<ConversationDetail>(`/api/conversations/${conversationId}`);
+export function fetchConversation(
+  conversationId: string,
+  signal?: AbortSignal
+): Promise<ConversationDetail> {
+  return requestJson<ConversationDetail>(`/api/conversations/${conversationId}`, { signal });
 }
 
 export function updateConversation(

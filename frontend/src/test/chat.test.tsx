@@ -2,6 +2,7 @@ import { act, render, renderHook, screen, waitFor } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer } from "../components/Composer";
+import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { MessageItem } from "../components/MessageItem";
 import { Sidebar } from "../components/Sidebar";
 import { TopBar } from "../components/TopBar";
@@ -286,6 +287,295 @@ describe("useChatSession streaming hook", () => {
       fallbackFrom: "gemini-3.5-flash-lite",
     });
     expect(capturedHeaders.every((h) => Boolean(h["x-client-id"]))).toBe(true);
+  });
+
+  it("rolls back optimistic edits, attachments, and regenerations on HTTP 429 and clears streaming on premature EOF", async () => {
+    let streamMode: "normal" | "429" | "premature-eof" = "normal";
+    let regenMode: "429" | "normal" = "429";
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.includes("/api/conversations") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/files/upload") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "att-keep",
+            filename: "note.txt",
+            mime_type: "text/plain",
+            size_bytes: 12,
+            is_image: false,
+            has_extracted_text: true,
+            created_at: new Date().toISOString(),
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith("/api/conversations") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "conv-rb",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-rb/messages/stream")) {
+        if (streamMode === "429") {
+          return new Response(
+            JSON.stringify({
+              detail: {
+                error: "rate_limit_exceeded",
+                message: "Rate limit exceeded",
+                retry_after: 42,
+              },
+            }),
+            { status: 429, headers: { "Retry-After": "42" } }
+          );
+        }
+        if (streamMode === "premature-eof") {
+          return new Response(
+            createSseStream([
+              'event: meta\ndata: {"conversation_id":"conv-rb","user_message_id":"u2","assistant_message_id":"a2","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+              'event: token\ndata: {"text":"Partiel"}\n\n',
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } }
+          );
+        }
+        return new Response(
+          createSseStream([
+            'event: meta\ndata: {"conversation_id":"conv-rb","user_message_id":"u1","assistant_message_id":"a1","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+            'event: token\ndata: {"text":"Réponse initiale"}\n\n',
+            'event: done\ndata: {"conversation_id":"conv-rb","message_id":"a1","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n',
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-rb/messages/a1/regenerate")) {
+        if (regenMode === "429") {
+          return new Response(
+            JSON.stringify({
+              detail: {
+                error: "rate_limit_exceeded",
+                message: "Rate limit exceeded",
+                retry_after: 17,
+              },
+            }),
+            { status: 429, headers: { "Retry-After": "17" } }
+          );
+        }
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const { result } = renderHook(() => useChatSession());
+    await waitFor(() => expect(result.current.personas).toHaveLength(2));
+
+    await act(async () => {
+      await result.current.sendMessage("Question 1");
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u1", "a1"]);
+
+    await act(async () => {
+      await result.current.uploadFiles([new File(["hello"], "note.txt", { type: "text/plain" })]);
+    });
+    expect(result.current.pendingAttachments).toHaveLength(1);
+
+    streamMode = "429";
+    await act(async () => {
+      await result.current.sendMessage("Question 2");
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u1", "a1"]);
+    expect(result.current.pendingAttachments).toHaveLength(1);
+    expect(result.current.errorMessage).toContain("42 s");
+
+    await act(async () => {
+      await result.current.sendMessage("Question 1 modifiée", { replaceMessageId: "u1" });
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u1", "a1"]);
+    expect(result.current.messages[0].content).toBe("Question 1");
+
+    regenMode = "429";
+    await act(async () => {
+      await result.current.regenerateReply("a1");
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u1", "a1"]);
+    expect(result.current.messages[1].content).toBe("Réponse initiale");
+    expect(result.current.errorMessage).toContain("17 s");
+
+    streamMode = "premature-eof";
+    await act(async () => {
+      await result.current.sendMessage("Question 3");
+    });
+    expect(result.current.messages).toHaveLength(4);
+    expect(result.current.messages[3].content).toBe("Partiel");
+    expect(result.current.messages[3].isStreaming).toBe(false);
+    expect(result.current.isStreaming).toBe(false);
+  });
+
+  it("guards selectConversation against out-of-order responses and keeps isStreaming across stream handoff", async () => {
+    let resolveConvA!: (res: Response) => void;
+    let resolveStream2!: () => void;
+    let streamCall = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations/conv-a")) {
+        return await new Promise<Response>((resolve) => {
+          resolveConvA = resolve;
+        });
+      }
+      if (url.endsWith("/api/conversations/conv-b")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-b",
+            title: "Conv B",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            messages: [
+              {
+                id: "mb-1",
+                conversation_id: "conv-b",
+                role: "user",
+                content: "Contenu B",
+                created_at: new Date().toISOString(),
+                attachments: [],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-b/messages/stream")) {
+        streamCall += 1;
+        const currentCall = streamCall;
+        if (currentCall === 1) {
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              setTimeout(() => reject(new DOMException("Aborted", "AbortError")), 10);
+            });
+          });
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const encoder = new TextEncoder();
+            controller.enqueue(
+              encoder.encode(
+                'event: meta\ndata: {"conversation_id":"conv-b","user_message_id":"u-s2","assistant_message_id":"a-s2","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n'
+              )
+            );
+            resolveStream2 = () => {
+              controller.enqueue(
+                encoder.encode(
+                  'event: token\ndata: {"text":"OK2"}\n\nevent: done\ndata: {"conversation_id":"conv-b","message_id":"a-s2","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n'
+                )
+              );
+              controller.close();
+            };
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const { result } = renderHook(() => useChatSession());
+    await waitFor(() => expect(result.current.personas).toHaveLength(2));
+
+    let loadAPromise!: Promise<void>;
+    await act(async () => {
+      loadAPromise = result.current.selectConversation("conv-a");
+      await result.current.selectConversation("conv-b");
+    });
+
+    expect(result.current.activeConversationId).toBe("conv-b");
+    expect(result.current.messages[0]?.content).toBe("Contenu B");
+
+    await act(async () => {
+      resolveConvA(
+        new Response(
+          JSON.stringify({
+            id: "conv-a",
+            title: "Conv A",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            messages: [
+              {
+                id: "ma-1",
+                conversation_id: "conv-a",
+                role: "user",
+                content: "Contenu A obsolète",
+                created_at: new Date().toISOString(),
+                attachments: [],
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+      await loadAPromise;
+    });
+
+    expect(result.current.activeConversationId).toBe("conv-b");
+    expect(result.current.messages[0]?.content).toBe("Contenu B");
+
+    let stream1Promise!: Promise<void>;
+    let stream2Promise!: Promise<void>;
+    await act(async () => {
+      stream1Promise = result.current.sendMessage("Premier flux");
+      result.current.stopStreaming();
+      stream2Promise = result.current.sendMessage("Deuxième flux");
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    expect(result.current.isStreaming).toBe(true);
+
+    await act(async () => {
+      resolveStream2();
+      await Promise.all([stream1Promise, stream2Promise]);
+    });
+
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.messages.some((m) => m.content === "OK2")).toBe(true);
+  });
+});
+
+describe("MarkdownRenderer monochrome KaTeX error handling", () => {
+  it("renders malformed LaTeX errors in monochrome ink rather than red", () => {
+    const { container } = render(<MarkdownRenderer content={"$\\invalidmacro{1}$"} />);
+    const katexError = container.querySelector(".katex-error") as HTMLElement | null;
+    expect(katexError).not.toBeNull();
+    expect(katexError?.style.color).toBe("rgb(22, 22, 22)");
   });
 });
 

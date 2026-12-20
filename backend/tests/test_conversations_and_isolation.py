@@ -47,26 +47,45 @@ async def test_client_session_isolation_same_ip(make_client) -> None:
 
 
 @pytest.mark.asyncio
-async def test_ip_fallback_isolation_without_client_header(make_client) -> None:
+async def test_cookie_session_isolation_without_client_header(make_client) -> None:
     client, _ = await make_client()
     async with client:
-        res_ip1 = await client.post(
+        res_visitor1 = await client.post(
             "/api/conversations",
-            json={"title": "From IP 1"},
+            json={"title": "Visitor 1 Private"},
             headers={"X-Forwarded-For": "198.51.100.1"},
         )
-        assert res_ip1.status_code == 201
-        conv_id = res_ip1.json()["id"]
+        assert res_visitor1.status_code == 201
+        conv_id = res_visitor1.json()["id"]
 
-        same_ip_list = await client.get(
-            "/api/conversations", headers={"X-Forwarded-For": "198.51.100.1"}
-        )
-        assert [c["id"] for c in same_ip_list.json()] == [conv_id]
+        set_cookie = res_visitor1.headers.get("set-cookie", "")
+        assert "marianne_client_id=" in set_cookie
+        assert "httponly" in set_cookie.lower()
+        assert "samesite=lax" in set_cookie.lower()
+        cookie_val = res_visitor1.cookies.get("marianne_client_id")
+        assert cookie_val is not None
+        assert not cookie_val.startswith("ip-")
 
-        other_ip_list = await client.get(
-            "/api/conversations", headers={"X-Forwarded-For": "198.51.100.2"}
+        same_visitor_list = await client.get(
+            "/api/conversations",
+            headers={"X-Forwarded-For": "198.51.100.1"},
         )
-        assert other_ip_list.json() == []
+        assert [c["id"] for c in same_visitor_list.json()] == [conv_id]
+
+        client.cookies.clear()
+        spoofed_list = await client.get(
+            "/api/conversations",
+            headers={"X-Forwarded-For": "198.51.100.1", "X-Real-IP": "198.51.100.1"},
+        )
+        assert spoofed_list.json() == []
+        new_cookie_val = spoofed_list.cookies.get("marianne_client_id")
+        assert new_cookie_val is not None and new_cookie_val != cookie_val
+
+        spoofed_get = await client.get(
+            f"/api/conversations/{conv_id}",
+            headers={"X-Forwarded-For": "198.51.100.1"},
+        )
+        assert spoofed_get.status_code == 404
 
 
 @pytest.mark.asyncio

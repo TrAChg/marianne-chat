@@ -1,9 +1,9 @@
-import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
@@ -50,7 +50,7 @@ def _format_sse(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def _build_chat_messages(
+async def _build_chat_messages(
     messages: list[Message],
     file_processor: FileProcessor,
 ) -> list[ChatMessage]:
@@ -59,7 +59,7 @@ def _build_chat_messages(
     for msg in ordered:
         chat_attachments: list[ChatAttachment] = []
         for att in msg.attachments:
-            raw_bytes = file_processor.read_bytes(att.storage_path)
+            raw_bytes = await file_processor.read_bytes(att.storage_path)
             chat_attachments.append(
                 ChatAttachment(
                     filename=att.filename,
@@ -127,21 +127,24 @@ async def _stream_assistant_response(
         content = "".join(accumulated)
         if not content:
             return
-        async with db_manager.session_factory() as session:
-            assistant_msg = Message(
-                id=assistant_message_id,
-                conversation_id=conversation_id,
-                role="assistant",
-                content=content,
-                model_used=model_used,
-                fallback_from=fallback_from,
-            )
-            session.add(assistant_msg)
-            conv = await session.get(Conversation, conversation_id)
-            if conv is not None:
+        with anyio.CancelScope(shield=True):
+            async with db_manager.session_factory() as session:
+                conv = await session.get(Conversation, conversation_id)
+                if conv is None:
+                    persisted = True
+                    return
+                assistant_msg = Message(
+                    id=assistant_message_id,
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content=content,
+                    model_used=model_used,
+                    fallback_from=fallback_from,
+                )
+                session.add(assistant_msg)
                 conv.updated_at = utc_now()
-            await session.commit()
-            persisted = True
+                await session.commit()
+                persisted = True
 
     try:
         async for event in llm_service.stream_chat(
@@ -195,9 +198,6 @@ async def _stream_assistant_response(
                 "finish_reason": "stop",
             },
         )
-    except asyncio.CancelledError:
-        await _persist_assistant_message()
-        raise
     except LLMError as exc:
         await _persist_assistant_message()
         yield _format_sse("error", {"code": exc.code, "message": exc.message})
@@ -210,6 +210,8 @@ async def _stream_assistant_response(
                 "message": "An unexpected error occurred while generating the response.",
             },
         )
+    finally:
+        await _persist_assistant_message()
 
 
 @router.post(
@@ -272,13 +274,18 @@ async def stream_message(
 
     attachments: list[Attachment] = []
     if payload.attachment_ids:
-        att_stmt = select(Attachment).where(
-            Attachment.id.in_(payload.attachment_ids),
-            Attachment.client_id == client_id,
+        unique_attachment_ids = list(dict.fromkeys(payload.attachment_ids))
+        att_stmt = (
+            select(Attachment)
+            .where(
+                Attachment.id.in_(unique_attachment_ids),
+                Attachment.client_id == client_id,
+            )
+            .execution_options(populate_existing=True)
         )
         att_result = await db.execute(att_stmt)
         found_by_id = {att.id: att for att in att_result.scalars().all()}
-        for att_id in payload.attachment_ids:
+        for att_id in unique_attachment_ids:
             att = found_by_id.get(att_id)
             if att is None:
                 raise HTTPException(
@@ -289,6 +296,11 @@ async def stream_message(
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Attachment '{att_id}' belongs to another conversation.",
+                )
+            if att.message_id is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Attachment '{att_id}' is already linked to another message.",
                 )
             attachments.append(att)
 
@@ -308,7 +320,7 @@ async def stream_message(
     await db.commit()
 
     refreshed_conv = await _load_conversation_with_messages(db, conversation_id, client_id)
-    chat_history = _build_chat_messages(refreshed_conv.messages, file_processor)
+    chat_history = await _build_chat_messages(refreshed_conv.messages, file_processor)
     effective_system_prompt = resolve_system_prompt(
         refreshed_conv.persona_id, refreshed_conv.system_prompt
     )
@@ -396,7 +408,7 @@ async def regenerate_message(
     await db.commit()
 
     refreshed_conv = await _load_conversation_with_messages(db, conversation_id, client_id)
-    chat_history = _build_chat_messages(refreshed_conv.messages, file_processor)
+    chat_history = await _build_chat_messages(refreshed_conv.messages, file_processor)
     effective_system_prompt = resolve_system_prompt(
         refreshed_conv.persona_id, refreshed_conv.system_prompt
     )

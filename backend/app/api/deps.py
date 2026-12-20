@@ -45,5 +45,10 @@ def get_client_id(request: Request, response: Response) -> str:
 def enforce_rate_limit(
     request: Request,
     rate_limiter: SlidingWindowRateLimiter = Depends(get_rate_limiter),
+    settings: Settings = Depends(get_settings_dep),
 ) -> RateLimitDecision:
-    return rate_limiter.enforce(request)
+    return rate_limiter.enforce(
+        request,
+        trust_proxy_headers=settings.TRUST_PROXY_HEADERS,
+        trusted_proxy_hops=settings.TRUSTED_PROXY_HOPS,
+    )

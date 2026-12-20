@@ -103,6 +103,8 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     DATABASE_URL: str = "sqlite+aiosqlite:///./marianne_chat.db"
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+    TRUST_PROXY_HEADERS: bool = False
+    TRUSTED_PROXY_HOPS: int = Field(default=1, ge=1)
     RATE_LIMIT_PER_MINUTE: int = 15
     RATE_LIMIT_PER_DAY: int = 100
     MAX_UPLOAD_MB: int = 10

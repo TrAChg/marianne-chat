@@ -1,8 +1,12 @@
 import asyncio
 
+import anyio
 import pytest
 from google.genai import errors as genai_errors
+from sqlalchemy import text
 
+from app.api.routes.chat import _stream_assistant_response
+from app.services.llm_client import ChatMessage
 from tests.conftest import FakeChunk, parse_sse_events
 from tests.test_files import _make_minimal_pdf_bytes, _make_png_bytes
 
@@ -233,3 +237,163 @@ async def test_multimodal_image_sent_as_inline_bytes_to_gemini(make_client) -> N
         )
         assert res.status_code == 200
         assert saw_image_blob is True
+
+
+@pytest.mark.asyncio
+async def test_partial_stream_persisted_on_cancel_generatorexit_and_deleted_conv(
+    make_client,
+) -> None:
+    async def handler(_model, _contents, _config):
+        yield FakeChunk("Début ")
+        yield FakeChunk("interrompu")
+        await asyncio.sleep(10.0)
+        yield FakeChunk(" jamais atteint")
+
+    client, _ = await make_client(stream_handler=handler)
+    app = client._transport.app
+    db_manager = app.state.db_manager
+    llm_service = app.state.llm_service
+    headers = {"X-Client-ID": "visitor-cancel-01"}
+
+    async with client:
+        conv1 = (await client.post("/api/conversations", headers=headers)).json()["id"]
+        gen1 = _stream_assistant_response(
+            db_manager=db_manager,
+            llm_service=llm_service,
+            conversation_id=conv1,
+            user_message_id="u-cancel",
+            chat_history=[ChatMessage(role="user", content="Bonjour")],
+            system_prompt="Help",
+            requested_model="auto",
+            should_auto_title=False,
+            first_user_prompt="Bonjour",
+        )
+        with anyio.CancelScope() as scope:
+            seen_tokens = 0
+            async for chunk in gen1:
+                if chunk.startswith("event: token"):
+                    seen_tokens += 1
+                    if seen_tokens == 2:
+                        scope.cancel()
+        await gen1.aclose()
+
+        detail1 = (await client.get(f"/api/conversations/{conv1}", headers=headers)).json()
+        assert len(detail1["messages"]) == 1
+        assert detail1["messages"][0]["content"] == "Début interrompu"
+
+        conv2 = (await client.post("/api/conversations", headers=headers)).json()["id"]
+        gen2 = _stream_assistant_response(
+            db_manager=db_manager,
+            llm_service=llm_service,
+            conversation_id=conv2,
+            user_message_id="u-genexit",
+            chat_history=[ChatMessage(role="user", content="Bonjour")],
+            system_prompt="Help",
+            requested_model="auto",
+            should_auto_title=False,
+            first_user_prompt="Bonjour",
+        )
+        first_meta = await anext(gen2)
+        assert first_meta.startswith("event: meta")
+        first_tok = await anext(gen2)
+        assert first_tok.startswith("event: token")
+        await gen2.aclose()
+
+        detail2 = (await client.get(f"/api/conversations/{conv2}", headers=headers)).json()
+        assert len(detail2["messages"]) == 1
+        assert detail2["messages"][0]["content"] == "Début "
+
+        conv3 = (await client.post("/api/conversations", headers=headers)).json()["id"]
+        gen3 = _stream_assistant_response(
+            db_manager=db_manager,
+            llm_service=llm_service,
+            conversation_id=conv3,
+            user_message_id="u-deleted",
+            chat_history=[ChatMessage(role="user", content="Bonjour")],
+            system_prompt="Help",
+            requested_model="auto",
+            should_auto_title=False,
+            first_user_prompt="Bonjour",
+        )
+        await anext(gen3)
+        await anext(gen3)
+        del_res = await client.delete(f"/api/conversations/{conv3}", headers=headers)
+        assert del_res.status_code == 204
+        await gen3.aclose()
+
+
+@pytest.mark.asyncio
+async def test_attachment_relink_rejected_while_edit_reattach_and_dedup_succeed(
+    make_client,
+) -> None:
+    async def handler(_model, _contents, config):
+        sys_prompt = config.system_instruction if config else None
+        if sys_prompt and "3 to 6 word title" in sys_prompt:
+            yield FakeChunk("Docs")
+            return
+        yield FakeChunk("Reçu")
+
+    client, _ = await make_client(stream_handler=handler)
+    headers = {"X-Client-ID": "visitor-attach-01"}
+
+    async with client:
+        upload = await client.post(
+            "/api/files/upload",
+            files={"file": ("notes.txt", b"Hello document", "text/plain")},
+            headers=headers,
+        )
+        assert upload.status_code == 201
+        att_id = upload.json()["id"]
+
+        conv_id = (await client.post("/api/conversations", headers=headers)).json()["id"]
+
+        first_res = await client.post(
+            f"/api/conversations/{conv_id}/messages/stream",
+            json={"content": "Premier message", "attachment_ids": [att_id, att_id]},
+            headers=headers,
+        )
+        assert first_res.status_code == 200
+        first_meta = next(p for n, p in parse_sse_events(first_res.text) if n == "meta")
+        first_user_id = first_meta["user_message_id"]
+
+        steal_res = await client.post(
+            f"/api/conversations/{conv_id}/messages/stream",
+            json={"content": "Second message voleur", "attachment_ids": [att_id]},
+            headers=headers,
+        )
+        assert steal_res.status_code == 400
+
+        detail_after_steal = (
+            await client.get(f"/api/conversations/{conv_id}", headers=headers)
+        ).json()
+        assert len(detail_after_steal["messages"][0]["attachments"]) == 1
+        assert detail_after_steal["messages"][0]["attachments"][0]["id"] == att_id
+
+        edit_res = await client.post(
+            f"/api/conversations/{conv_id}/messages/stream",
+            json={
+                "content": "Premier message modifié",
+                "replace_message_id": first_user_id,
+                "attachment_ids": [att_id],
+            },
+            headers=headers,
+        )
+        assert edit_res.status_code == 200
+        detail_after_edit = (
+            await client.get(f"/api/conversations/{conv_id}", headers=headers)
+        ).json()
+        assert len(detail_after_edit["messages"]) == 2
+        assert [a["id"] for a in detail_after_edit["messages"][0]["attachments"]] == [att_id]
+
+
+@pytest.mark.asyncio
+async def test_file_backed_sqlite_enables_wal_and_busy_timeout(make_client) -> None:
+    client, _ = await make_client()
+    db_manager = client._transport.app.state.db_manager
+    async with client, db_manager.session_factory() as session:
+        journal_mode = (await session.execute(text("PRAGMA journal_mode"))).scalar_one()
+        busy_timeout = (await session.execute(text("PRAGMA busy_timeout"))).scalar_one()
+        foreign_keys = (await session.execute(text("PRAGMA foreign_keys"))).scalar_one()
+        assert str(journal_mode).lower() == "wal"
+        assert int(busy_timeout) == 5000
+        assert int(foreign_keys) == 1

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -226,7 +226,7 @@ async def delete_conversation(
     client_id: str = Depends(get_client_id),
     db: AsyncSession = Depends(get_db),
     file_processor: FileProcessor = Depends(get_file_processor),
-) -> Response:
+) -> None:
     stmt = (
         select(Conversation)
         .where(
@@ -248,6 +248,4 @@ async def delete_conversation(
     await db.commit()
 
     for path in storage_paths:
-        file_processor.delete_file(path)
-
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+        await file_processor.delete_file(path)

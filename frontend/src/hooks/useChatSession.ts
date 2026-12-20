@@ -21,6 +21,13 @@ import type {
   Persona,
 } from "../types/chat";
 
+function formatApiError(err: unknown, fallback: string): string {
+  if (err instanceof ApiError && err.status === 429 && err.retryAfter) {
+    return `${err.message} (nouvel essai dans ${err.retryAfter} s)`;
+  }
+  return err instanceof Error ? err.message : fallback;
+}
+
 export function useChatSession() {
   const [modelsCatalog, setModelsCatalog] = useState<ModelsCatalog | null>(null);
   const [personas, setPersonas] = useState<Persona[]>([]);
@@ -39,14 +46,25 @@ export function useChatSession() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const loadAbortControllerRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+  const streamSeqRef = useRef(0);
+  const listSeqRef = useRef(0);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const fallbackNoticeRef = useRef(fallbackNotice);
+  fallbackNoticeRef.current = fallbackNotice;
   const searchQueryRef = useRef(searchQuery);
   searchQueryRef.current = searchQuery;
 
   const refreshConversations = useCallback(async (query?: string) => {
+    const requestSeq = ++listSeqRef.current;
     try {
       const list = await fetchConversations(query ?? searchQueryRef.current);
+      if (listSeqRef.current !== requestSeq) return;
       setConversations(list);
     } catch (err) {
+      if (listSeqRef.current !== requestSeq) return;
       setErrorMessage(err instanceof Error ? err.message : "Impossible de charger l'historique.");
     }
   }, []);
@@ -83,12 +101,21 @@ export function useChatSession() {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsStreaming(false);
-    setMessages((prev) => prev.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)));
+    setMessages((prev) =>
+      prev
+        .map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m))
+        .filter((m) => !(m.role === "assistant" && !m.content))
+    );
   }, []);
 
   const startNewChat = useCallback(() => {
+    loadSeqRef.current += 1;
+    streamSeqRef.current += 1;
+    loadAbortControllerRef.current?.abort();
+    loadAbortControllerRef.current = null;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    setIsLoadingConversation(false);
     setIsStreaming(false);
     setActiveConversationId(null);
     setMessages([]);
@@ -98,13 +125,22 @@ export function useChatSession() {
   }, []);
 
   const selectConversation = useCallback(async (conversationId: string) => {
+    const requestSeq = ++loadSeqRef.current;
+    streamSeqRef.current += 1;
+    loadAbortControllerRef.current?.abort();
+    const loadController = new AbortController();
+    loadAbortControllerRef.current = loadController;
+
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsStreaming(false);
     setErrorMessage(null);
     setIsLoadingConversation(true);
     try {
-      const detail = await fetchConversation(conversationId);
+      const detail = await fetchConversation(conversationId, loadController.signal);
+      if (loadSeqRef.current !== requestSeq) {
+        return;
+      }
       setActiveConversationId(detail.id);
       setMessages(detail.messages);
       setSelectedModelId(detail.model_id);
@@ -124,11 +160,20 @@ export function useChatSession() {
           : null
       );
     } catch (err) {
+      if (
+        loadSeqRef.current !== requestSeq ||
+        (err instanceof DOMException && err.name === "AbortError")
+      ) {
+        return;
+      }
       setErrorMessage(
         err instanceof Error ? err.message : "Impossible d'ouvrir la conversation."
       );
     } finally {
-      setIsLoadingConversation(false);
+      if (loadSeqRef.current === requestSeq) {
+        loadAbortControllerRef.current = null;
+        setIsLoadingConversation(false);
+      }
     }
   }, []);
 
@@ -231,9 +276,7 @@ export function useChatSession() {
       }
       setPendingAttachments((prev) => [...prev, ...uploaded]);
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Échec du téléversement du fichier."
-      );
+      setErrorMessage(formatApiError(err, "Échec du téléversement du fichier."));
     } finally {
       setIsUploading(false);
     }
@@ -252,13 +295,15 @@ export function useChatSession() {
       if (!content || isStreaming) return;
 
       setErrorMessage(null);
-      setFallbackNotice(null);
 
       const usedAttachments = options?.attachmentsOverride ?? pendingAttachments;
-      if (!options?.attachmentsOverride) {
-        setPendingAttachments([]);
-      }
+      const restorePendingAttachments = () => {
+        if (!options?.attachmentsOverride && usedAttachments.length > 0) {
+          setPendingAttachments((prev) => [...usedAttachments, ...prev]);
+        }
+      };
 
+      const sessionLoadSeq = loadSeqRef.current;
       let conversationId = activeConversationId;
       try {
         if (!conversationId) {
@@ -267,16 +312,25 @@ export function useChatSession() {
             model_id: selectedModelId,
             system_prompt: customSystemPrompt.trim() || null,
           });
+          if (loadSeqRef.current !== sessionLoadSeq) {
+            return;
+          }
           conversationId = created.id;
           setActiveConversationId(created.id);
           setConversations((prev) => [created, ...prev]);
         }
       } catch (err) {
-        setErrorMessage(
-          err instanceof Error ? err.message : "Impossible de créer la conversation."
-        );
+        setErrorMessage(formatApiError(err, "Impossible de créer la conversation."));
         return;
       }
+
+      const previousMessages = messagesRef.current;
+      const previousFallbackNotice = fallbackNoticeRef.current;
+
+      if (!options?.attachmentsOverride) {
+        setPendingAttachments([]);
+      }
+      setFallbackNotice(null);
 
       const tempUserId = `temp-user-${Date.now()}`;
       const tempAssistantId = `temp-assistant-${Date.now()}`;
@@ -301,24 +355,24 @@ export function useChatSession() {
       };
 
       setMessages((prev) => {
-        const base = options?.replaceMessageId
-          ? prev.slice(
-              0,
-              Math.max(
-                0,
-                prev.findIndex((m) => m.id === options.replaceMessageId)
-              )
-            )
-          : prev;
+        if (!options?.replaceMessageId) {
+          return [...prev, optimisticUser, optimisticAssistant];
+        }
+        const idx = prev.findIndex((m) => m.id === options.replaceMessageId);
+        const base = idx >= 0 ? prev.slice(0, idx) : prev;
         return [...base, optimisticUser, optimisticAssistant];
       });
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      const myStreamSeq = ++streamSeqRef.current;
       setIsStreaming(true);
 
       let currentAssistantId = tempAssistantId;
       let currentUserId = tempUserId;
+      let hasStreamStarted = false;
+      let receivedTerminalEvent = false;
+      const isCurrentStream = () => streamSeqRef.current === myStreamSeq;
 
       try {
         await streamConversationMessage(
@@ -333,6 +387,8 @@ export function useChatSession() {
           },
           {
             onMeta: (meta) => {
+              if (!isCurrentStream()) return;
+              hasStreamStarted = true;
               const prevAssistantId = currentAssistantId;
               const prevUserId = currentUserId;
               currentAssistantId = meta.assistant_message_id;
@@ -363,6 +419,7 @@ export function useChatSession() {
               );
             },
             onToken: ({ text }) => {
+              if (!isCurrentStream()) return;
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === currentAssistantId ? { ...m, content: m.content + text } : m
@@ -375,6 +432,8 @@ export function useChatSession() {
               );
             },
             onDone: (done) => {
+              if (!isCurrentStream()) return;
+              receivedTerminalEvent = true;
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === currentAssistantId
@@ -390,6 +449,8 @@ export function useChatSession() {
               );
             },
             onError: (errPayload) => {
+              if (!isCurrentStream()) return;
+              receivedTerminalEvent = true;
               setErrorMessage(errPayload.message);
               setMessages((prev) =>
                 prev
@@ -400,23 +461,41 @@ export function useChatSession() {
           },
           controller.signal
         );
-        void refreshConversations();
-      } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") {
+        if (!isCurrentStream()) {
+          return;
+        }
+        if (!hasStreamStarted) {
+          setMessages(previousMessages);
+          setFallbackNotice(previousFallbackNotice);
+          restorePendingAttachments();
+          if (!receivedTerminalEvent) {
+            setErrorMessage("Le flux de réponse s'est terminé prématurément.");
+          }
+        } else if (!receivedTerminalEvent) {
           setMessages((prev) =>
             prev
               .map((m) => (m.id === currentAssistantId ? { ...m, isStreaming: false } : m))
               .filter((m) => !(m.id === currentAssistantId && !m.content))
           );
+        }
+        void refreshConversations();
+      } catch (err) {
+        if (!isCurrentStream()) {
           return;
         }
-        const message =
-          err instanceof ApiError && err.status === 429 && err.retryAfter
-            ? `${err.message} (nouvel essai dans ${err.retryAfter} s)`
-            : err instanceof Error
-              ? err.message
-              : "Erreur réseau pendant la génération.";
-        setErrorMessage(message);
+        const isAbort = err instanceof DOMException && err.name === "AbortError";
+        if (!hasStreamStarted) {
+          setMessages(previousMessages);
+          setFallbackNotice(previousFallbackNotice);
+          restorePendingAttachments();
+          if (!isAbort) {
+            setErrorMessage(formatApiError(err, "Erreur réseau pendant la génération."));
+          }
+          return;
+        }
+        if (!isAbort) {
+          setErrorMessage(formatApiError(err, "Erreur réseau pendant la génération."));
+        }
         setMessages((prev) =>
           prev
             .map((m) => (m.id === currentAssistantId ? { ...m, isStreaming: false } : m))
@@ -425,8 +504,8 @@ export function useChatSession() {
       } finally {
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
+          setIsStreaming(false);
         }
-        setIsStreaming(false);
       }
     },
     [
@@ -445,6 +524,8 @@ export function useChatSession() {
       if (!activeConversationId || isStreaming) return;
 
       setErrorMessage(null);
+      const previousMessages = messagesRef.current;
+      const previousFallbackNotice = fallbackNoticeRef.current;
       setFallbackNotice(null);
 
       const tempAssistantId = `temp-regen-${Date.now()}`;
@@ -469,8 +550,13 @@ export function useChatSession() {
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      const myStreamSeq = ++streamSeqRef.current;
       setIsStreaming(true);
+
       let currentAssistantId = tempAssistantId;
+      let hasStreamStarted = false;
+      let receivedTerminalEvent = false;
+      const isCurrentStream = () => streamSeqRef.current === myStreamSeq;
 
       try {
         await regenerateConversationMessage(
@@ -483,6 +569,8 @@ export function useChatSession() {
           },
           {
             onMeta: (meta) => {
+              if (!isCurrentStream()) return;
+              hasStreamStarted = true;
               const prevId = currentAssistantId;
               currentAssistantId = meta.assistant_message_id;
               if (meta.fallback_from) {
@@ -505,6 +593,7 @@ export function useChatSession() {
               );
             },
             onToken: ({ text }) => {
+              if (!isCurrentStream()) return;
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === currentAssistantId ? { ...m, content: m.content + text } : m
@@ -512,6 +601,8 @@ export function useChatSession() {
               );
             },
             onDone: (done) => {
+              if (!isCurrentStream()) return;
+              receivedTerminalEvent = true;
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === currentAssistantId
@@ -527,6 +618,8 @@ export function useChatSession() {
               );
             },
             onError: (errPayload) => {
+              if (!isCurrentStream()) return;
+              receivedTerminalEvent = true;
               setErrorMessage(errPayload.message);
               setMessages((prev) =>
                 prev
@@ -537,19 +630,39 @@ export function useChatSession() {
           },
           controller.signal
         );
-        void refreshConversations();
-      } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") {
+        if (!isCurrentStream()) {
+          return;
+        }
+        if (!hasStreamStarted) {
+          setMessages(previousMessages);
+          setFallbackNotice(previousFallbackNotice);
+          if (!receivedTerminalEvent) {
+            setErrorMessage("Le flux de régénération s'est terminé prématurément.");
+          }
+        } else if (!receivedTerminalEvent) {
           setMessages((prev) =>
             prev
               .map((m) => (m.id === currentAssistantId ? { ...m, isStreaming: false } : m))
               .filter((m) => !(m.id === currentAssistantId && !m.content))
           );
+        }
+        void refreshConversations();
+      } catch (err) {
+        if (!isCurrentStream()) {
           return;
         }
-        setErrorMessage(
-          err instanceof Error ? err.message : "Erreur pendant la régénération."
-        );
+        const isAbort = err instanceof DOMException && err.name === "AbortError";
+        if (!hasStreamStarted) {
+          setMessages(previousMessages);
+          setFallbackNotice(previousFallbackNotice);
+          if (!isAbort) {
+            setErrorMessage(formatApiError(err, "Erreur pendant la régénération."));
+          }
+          return;
+        }
+        if (!isAbort) {
+          setErrorMessage(formatApiError(err, "Erreur pendant la régénération."));
+        }
         setMessages((prev) =>
           prev
             .map((m) => (m.id === currentAssistantId ? { ...m, isStreaming: false } : m))
@@ -558,8 +671,8 @@ export function useChatSession() {
       } finally {
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
+          setIsStreaming(false);
         }
-        setIsStreaming(false);
       }
     },
     [

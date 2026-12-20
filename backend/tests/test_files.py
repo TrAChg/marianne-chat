@@ -127,3 +127,29 @@ async def test_upload_rejects_invalid_and_oversized_files(make_client) -> None:
             headers=headers,
         )
         assert oversized.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_upload_image_with_generic_mime_and_reject_decompression_bomb(
+    make_client, monkeypatch
+) -> None:
+    client, _ = await make_client()
+    headers = {"X-Client-ID": "visitor-files-03"}
+
+    async with client:
+        generic_png = await client.post(
+            "/api/files/upload",
+            files={"file": ("diagram.png", _make_png_bytes(), "application/octet-stream")},
+            headers=headers,
+        )
+        assert generic_png.status_code == 201
+        assert generic_png.json()["mime_type"] == "image/png"
+        assert generic_png.json()["is_image"] is True
+
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 16)
+        bomb_res = await client.post(
+            "/api/files/upload",
+            files={"file": ("bomb.png", _make_png_bytes(), "image/png")},
+            headers=headers,
+        )
+        assert bomb_res.status_code == 400

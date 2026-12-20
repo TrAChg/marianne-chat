@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import io
 import re
@@ -13,6 +14,13 @@ IMAGE_MIME_TYPES: dict[str, str] = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
     "image/webp": ".webp",
+}
+
+IMAGE_EXTENSIONS: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
 }
 
 PIL_FORMAT_TO_MIME: dict[str, str] = {
@@ -59,6 +67,8 @@ def _resolve_target_mime(declared_mime: str | None, filename: str) -> str:
 
     if normalized in IMAGE_MIME_TYPES:
         return normalized
+    if ext in IMAGE_EXTENSIONS:
+        return IMAGE_EXTENSIONS[ext]
     if normalized == "application/pdf" or ext == ".pdf":
         return "application/pdf"
     if ext in TEXT_EXTENSIONS:
@@ -74,11 +84,16 @@ def _resolve_target_mime(declared_mime: str | None, filename: str) -> str:
     )
 
 
-def _validate_image(data: bytes, expected_mime: str) -> tuple[str, str]:
+def _validate_image(data: bytes) -> tuple[str, str]:
     try:
         with Image.open(io.BytesIO(data)) as img:
             detected_format = (img.format or "").upper()
             img.verify()
+    except Image.DecompressionBombError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Image dimensions exceed the maximum allowed size.",
+        ) from exc
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -92,12 +107,7 @@ def _validate_image(data: bytes, expected_mime: str) -> tuple[str, str]:
             detail="Unsupported image format. Allowed formats: PNG, JPEG, WEBP.",
         )
 
-    if detected_mime != expected_mime and not (
-        expected_mime == "image/jpeg" and detected_mime == "image/jpeg"
-    ):
-        expected_mime = detected_mime
-
-    return expected_mime, IMAGE_MIME_TYPES[expected_mime]
+    return detected_mime, IMAGE_MIME_TYPES[detected_mime]
 
 
 def _validate_and_extract_pdf(data: bytes) -> str | None:
@@ -143,6 +153,24 @@ def _validate_and_extract_text(data: bytes) -> str:
     return decoded[:MAX_EXTRACTED_TEXT_CHARS]
 
 
+def _write_upload_bytes(target_dir: Path, storage_path: Path, data: bytes) -> None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    storage_path.write_bytes(data)
+
+
+def _read_file_bytes(storage_path: str) -> bytes | None:
+    path = Path(storage_path)
+    if not path.is_file():
+        return None
+    return path.read_bytes()
+
+
+def _delete_file_sync(storage_path: str) -> None:
+    path = Path(storage_path)
+    if path.is_file():
+        path.unlink(missing_ok=True)
+
+
 class FileProcessor:
     def __init__(self, upload_dir: str, max_upload_bytes: int) -> None:
         self.upload_dir = Path(upload_dir)
@@ -169,22 +197,21 @@ class FileProcessor:
         extracted_text: str | None = None
 
         if target_mime in IMAGE_MIME_TYPES:
-            canonical_mime, ext = _validate_image(data, target_mime)
+            canonical_mime, ext = await asyncio.to_thread(_validate_image, data)
         elif target_mime == "application/pdf":
             canonical_mime = "application/pdf"
             ext = ".pdf"
-            extracted_text = _validate_and_extract_pdf(data)
+            extracted_text = await asyncio.to_thread(_validate_and_extract_pdf, data)
         else:
             canonical_mime = target_mime
             ext = ".md" if target_mime == "text/markdown" else ".txt"
-            extracted_text = _validate_and_extract_text(data)
+            extracted_text = await asyncio.to_thread(_validate_and_extract_text, data)
 
         attachment_id = str(uuid.uuid4())
         client_dir_name = hashlib.sha256(client_id.encode("utf-8")).hexdigest()[:24]
         target_dir = self.upload_dir / client_dir_name
-        target_dir.mkdir(parents=True, exist_ok=True)
         storage_path = target_dir / f"{attachment_id}{ext}"
-        storage_path.write_bytes(data)
+        await asyncio.to_thread(_write_upload_bytes, target_dir, storage_path, data)
 
         return ProcessedFile(
             attachment_id=attachment_id,
@@ -196,14 +223,9 @@ class FileProcessor:
         )
 
     @staticmethod
-    def read_bytes(storage_path: str) -> bytes | None:
-        path = Path(storage_path)
-        if not path.is_file():
-            return None
-        return path.read_bytes()
+    async def read_bytes(storage_path: str) -> bytes | None:
+        return await asyncio.to_thread(_read_file_bytes, storage_path)
 
     @staticmethod
-    def delete_file(storage_path: str) -> None:
-        path = Path(storage_path)
-        if path.is_file():
-            path.unlink(missing_ok=True)
+    async def delete_file(storage_path: str) -> None:
+        await asyncio.to_thread(_delete_file_sync, storage_path)

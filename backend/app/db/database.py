@@ -13,26 +13,44 @@ from sqlalchemy.pool import NullPool
 from app.db.models import Base
 
 
-def _enable_sqlite_foreign_keys(dbapi_connection: Any, _connection_record: Any) -> None:
-    cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA foreign_keys=ON")
-    cursor.close()
+def _configure_sqlite_connection(is_file_backed: bool) -> Any:
+    def _on_connect(dbapi_connection: Any, _connection_record: Any) -> None:
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            if is_file_backed:
+                cursor.execute("PRAGMA journal_mode=WAL")
+        finally:
+            cursor.close()
+
+    return _on_connect
 
 
 class DatabaseManager:
     def __init__(self, database_url: str) -> None:
         engine_kwargs: dict[str, Any] = {"future": True}
-        if database_url.startswith("sqlite"):
-            engine_kwargs["connect_args"] = {"check_same_thread": False}
-            if ":memory:" not in database_url:
+        is_sqlite = database_url.startswith("sqlite")
+        is_file_backed = (
+            is_sqlite
+            and ":memory:" not in database_url
+            and "mode=memory" not in database_url
+        )
+        if is_sqlite:
+            engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 5.0}
+            if is_file_backed:
                 engine_kwargs["poolclass"] = NullPool
 
         self.engine: AsyncEngine = create_async_engine(
             database_url,
             **engine_kwargs,
         )
-        if database_url.startswith("sqlite"):
-            event.listen(self.engine.sync_engine, "connect", _enable_sqlite_foreign_keys)
+        if is_sqlite:
+            event.listen(
+                self.engine.sync_engine,
+                "connect",
+                _configure_sqlite_connection(is_file_backed),
+            )
 
         self.session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
             bind=self.engine,
