@@ -7,11 +7,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import enforce_rate_limit, get_client_id, get_db, get_file_processor
+from app.core.session import CLIENT_ID_HEADER
 from app.db.models import Attachment
 from app.schemas.api import AttachmentResponse, AttachmentTextResponse
 from app.services.file_processor import ALLOWED_MIME_TYPES, FileProcessor
 
 router = APIRouter(prefix="/api/files", tags=["files"])
+_SESSION_VARY_HEADER = f"{CLIENT_ID_HEADER}, Cookie"
 
 
 def _build_inline_content_disposition(filename: str) -> str:
@@ -120,6 +122,7 @@ async def get_attachment_content(
             "Content-Disposition": _build_inline_content_disposition(attachment.filename),
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "private, max-age=3600",
+            "Vary": _SESSION_VARY_HEADER,
         },
     )
     for cookie_header in response.headers.getlist("set-cookie"):
@@ -130,12 +133,14 @@ async def get_attachment_content(
 @router.get("/{attachment_id}/text", response_model=AttachmentTextResponse)
 async def get_attachment_text(
     attachment_id: str,
+    response: Response,
     client_id: str = Depends(get_client_id),
     db: AsyncSession = Depends(get_db),
     file_processor: FileProcessor = Depends(get_file_processor),
 ) -> AttachmentTextResponse:
     attachment = await _get_owned_attachment(db, attachment_id, client_id)
     available_on_disk = await file_processor.file_exists(attachment.storage_path)
+    response.headers["Vary"] = _SESSION_VARY_HEADER
 
     return AttachmentTextResponse(
         id=attachment.id,

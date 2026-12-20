@@ -199,7 +199,22 @@ async def test_owner_can_fetch_png_pdf_and_txt_content_with_security_headers(mak
         assert png_res.headers["x-content-type-options"] == "nosniff"
         assert png_res.headers["x-frame-options"] == "DENY"
         assert "private" in png_res.headers["cache-control"]
+        assert {v.strip() for v in png_res.headers["vary"].split(",")} >= {
+            "X-Client-ID",
+            "Cookie",
+        }
         assert png_res.headers["content-disposition"] == 'inline; filename="diagram.png"'
+
+        cors_png_res = await client.get(
+            f"/api/files/{png_id}/content",
+            headers={**headers, "Origin": "http://localhost:5173"},
+        )
+        assert cors_png_res.status_code == 200
+        assert {v.strip() for v in cors_png_res.headers["vary"].split(",")} >= {
+            "X-Client-ID",
+            "Cookie",
+            "Origin",
+        }
 
         pdf_res = await client.get(f"/api/files/{pdf_id}/content", headers=headers)
         assert pdf_res.status_code == 200
@@ -207,6 +222,10 @@ async def test_owner_can_fetch_png_pdf_and_txt_content_with_security_headers(mak
         assert pdf_res.headers["content-type"] == "application/pdf"
         assert pdf_res.headers["x-content-type-options"] == "nosniff"
         assert "private" in pdf_res.headers["cache-control"]
+        assert {v.strip() for v in pdf_res.headers["vary"].split(",")} >= {
+            "X-Client-ID",
+            "Cookie",
+        }
         pdf_cd = pdf_res.headers["content-disposition"]
         assert pdf_cd.startswith('inline; filename="Resume ete.pdf"')
         assert "filename*=UTF-8''R%C3%A9sum%C3%A9%20%C3%A9t%C3%A9.pdf" in pdf_cd
@@ -218,10 +237,18 @@ async def test_owner_can_fetch_png_pdf_and_txt_content_with_security_headers(mak
         assert txt_res.headers["content-type"].startswith("text/plain")
         assert txt_res.headers["x-content-type-options"] == "nosniff"
         assert "private" in txt_res.headers["cache-control"]
+        assert {v.strip() for v in txt_res.headers["vary"].split(",")} >= {
+            "X-Client-ID",
+            "Cookie",
+        }
         assert txt_res.headers["content-disposition"] == 'inline; filename="notes.txt"'
 
         text_meta = await client.get(f"/api/files/{pdf_id}/text", headers=headers)
         assert text_meta.status_code == 200
+        assert {v.strip() for v in text_meta.headers["vary"].split(",")} >= {
+            "X-Client-ID",
+            "Cookie",
+        }
         body = text_meta.json()
         assert body["id"] == pdf_id
         assert body["mime_type"] == "application/pdf"
