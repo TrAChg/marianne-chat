@@ -46,6 +46,7 @@ export function useChatSession() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const isStreamingRef = useRef(false);
   const loadAbortControllerRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
   const streamSeqRef = useRef(0);
@@ -71,12 +72,15 @@ export function useChatSession() {
 
   useEffect(() => {
     let active = true;
+    const initialListSeq = ++listSeqRef.current;
     Promise.all([fetchModels(), fetchPersonas(), fetchConversations()])
       .then(([catalog, personaList, convList]) => {
         if (!active) return;
         setModelsCatalog(catalog);
         setPersonas(personaList);
-        setConversations(convList);
+        if (listSeqRef.current === initialListSeq) {
+          setConversations(convList);
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -100,6 +104,7 @@ export function useChatSession() {
   const stopStreaming = useCallback(() => {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    isStreamingRef.current = false;
     setIsStreaming(false);
     setMessages((prev) =>
       prev
@@ -115,6 +120,7 @@ export function useChatSession() {
     loadAbortControllerRef.current = null;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    isStreamingRef.current = false;
     setIsLoadingConversation(false);
     setIsStreaming(false);
     setActiveConversationId(null);
@@ -133,6 +139,7 @@ export function useChatSession() {
 
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    isStreamingRef.current = false;
     setIsStreaming(false);
     setErrorMessage(null);
     setIsLoadingConversation(true);
@@ -182,6 +189,7 @@ export function useChatSession() {
     if (!trimmed) return;
     try {
       const updated = await updateConversation(conversationId, { title: trimmed });
+      listSeqRef.current += 1;
       setConversations((prev) =>
         prev.map((c) => (c.id === conversationId ? { ...c, ...updated } : c))
       );
@@ -194,6 +202,7 @@ export function useChatSession() {
     async (conversationId: string) => {
       try {
         await deleteConversation(conversationId);
+        listSeqRef.current += 1;
         setConversations((prev) => prev.filter((c) => c.id !== conversationId));
         if (activeConversationId === conversationId) {
           startNewChat();
@@ -211,6 +220,7 @@ export function useChatSession() {
       if (activeConversationId) {
         try {
           const updated = await updateConversation(activeConversationId, { model_id: modelId });
+          listSeqRef.current += 1;
           setConversations((prev) =>
             prev.map((c) => (c.id === activeConversationId ? { ...c, ...updated } : c))
           );
@@ -230,6 +240,7 @@ export function useChatSession() {
           const updated = await updateConversation(activeConversationId, {
             persona_id: personaId,
           });
+          listSeqRef.current += 1;
           setConversations((prev) =>
             prev.map((c) => (c.id === activeConversationId ? { ...c, ...updated } : c))
           );
@@ -249,6 +260,7 @@ export function useChatSession() {
           const updated = await updateConversation(activeConversationId, {
             system_prompt: prompt.trim() || null,
           });
+          listSeqRef.current += 1;
           setConversations((prev) =>
             prev.map((c) => (c.id === activeConversationId ? { ...c, ...updated } : c))
           );
@@ -310,8 +322,14 @@ export function useChatSession() {
       options?: { replaceMessageId?: string; attachmentsOverride?: AttachmentItem[] }
     ) => {
       const content = rawContent.trim();
-      if (!content || isStreaming) return;
+      if (!content || isStreamingRef.current) return;
 
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      isStreamingRef.current = true;
+      const myStreamSeq = ++streamSeqRef.current;
+      const isCurrentStream = () => streamSeqRef.current === myStreamSeq;
+      setIsStreaming(true);
       setErrorMessage(null);
 
       const usedAttachments = options?.attachmentsOverride ?? pendingAttachments;
@@ -323,77 +341,77 @@ export function useChatSession() {
 
       const sessionLoadSeq = loadSeqRef.current;
       let conversationId = activeConversationId;
+      let currentAssistantId = "";
+      let currentUserId = "";
+      let responseOpened = false;
+      let hasStreamStarted = false;
+      let receivedTerminalEvent = false;
+      let previousMessages = messagesRef.current;
+      let previousFallbackNotice = fallbackNoticeRef.current;
+      let appliedOptimisticMessages = false;
+
       try {
         if (!conversationId) {
-          const created = await createConversation({
-            persona_id: selectedPersonaId,
-            model_id: selectedModelId,
-            system_prompt: customSystemPrompt.trim() || null,
-          });
-          if (loadSeqRef.current !== sessionLoadSeq) {
+          const created = await createConversation(
+            {
+              persona_id: selectedPersonaId,
+              model_id: selectedModelId,
+              system_prompt: customSystemPrompt.trim() || null,
+            },
+            controller.signal
+          );
+          if (loadSeqRef.current !== sessionLoadSeq || !isCurrentStream()) {
             return;
           }
           conversationId = created.id;
           setActiveConversationId(created.id);
+          listSeqRef.current += 1;
           setConversations((prev) => [created, ...prev]);
         }
-      } catch (err) {
-        setErrorMessage(formatApiError(err, "Impossible de créer la conversation."));
-        return;
-      }
 
-      const previousMessages = messagesRef.current;
-      const previousFallbackNotice = fallbackNoticeRef.current;
+        previousMessages = messagesRef.current;
+        previousFallbackNotice = fallbackNoticeRef.current;
 
-      if (!options?.attachmentsOverride) {
-        setPendingAttachments([]);
-      }
-      setFallbackNotice(null);
-
-      const tempUserId = `temp-user-${Date.now()}`;
-      const tempAssistantId = `temp-assistant-${Date.now()}`;
-      const nowIso = new Date().toISOString();
-
-      const optimisticUser: ChatMessage = {
-        id: tempUserId,
-        conversation_id: conversationId,
-        role: "user",
-        content,
-        created_at: nowIso,
-        attachments: usedAttachments,
-      };
-      const optimisticAssistant: ChatMessage = {
-        id: tempAssistantId,
-        conversation_id: conversationId,
-        role: "assistant",
-        content: "",
-        created_at: nowIso,
-        attachments: [],
-        isStreaming: true,
-      };
-
-      setMessages((prev) => {
-        if (!options?.replaceMessageId) {
-          return [...prev, optimisticUser, optimisticAssistant];
+        if (!options?.attachmentsOverride) {
+          setPendingAttachments([]);
         }
-        const idx = prev.findIndex((m) => m.id === options.replaceMessageId);
-        const base = idx >= 0 ? prev.slice(0, idx) : prev;
-        return [...base, optimisticUser, optimisticAssistant];
-      });
+        setFallbackNotice(null);
 
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
-      const myStreamSeq = ++streamSeqRef.current;
-      setIsStreaming(true);
+        const tempUserId = `temp-user-${Date.now()}`;
+        const tempAssistantId = `temp-assistant-${Date.now()}`;
+        const nowIso = new Date().toISOString();
 
-      let currentAssistantId = tempAssistantId;
-      let currentUserId = tempUserId;
-      let responseOpened = false;
-      let hasStreamStarted = false;
-      let receivedTerminalEvent = false;
-      const isCurrentStream = () => streamSeqRef.current === myStreamSeq;
+        const optimisticUser: ChatMessage = {
+          id: tempUserId,
+          conversation_id: conversationId,
+          role: "user",
+          content,
+          created_at: nowIso,
+          attachments: usedAttachments,
+        };
+        const optimisticAssistant: ChatMessage = {
+          id: tempAssistantId,
+          conversation_id: conversationId,
+          role: "assistant",
+          content: "",
+          created_at: nowIso,
+          attachments: [],
+          isStreaming: true,
+        };
 
-      try {
+        setMessages((prev) => {
+          if (!options?.replaceMessageId) {
+            return [...prev, optimisticUser, optimisticAssistant];
+          }
+          const idx = prev.findIndex((m) => m.id === options.replaceMessageId);
+          const base = idx >= 0 ? prev.slice(0, idx) : prev;
+          return [...base, optimisticUser, optimisticAssistant];
+        });
+        appliedOptimisticMessages = true;
+
+        currentAssistantId = tempAssistantId;
+        currentUserId = tempUserId;
+
         await streamConversationMessage(
           conversationId,
           {
@@ -449,6 +467,7 @@ export function useChatSession() {
               );
             },
             onTitle: ({ conversation_id, title }) => {
+              listSeqRef.current += 1;
               setConversations((prev) =>
                 prev.map((c) => (c.id === conversation_id ? { ...c, title } : c))
               );
@@ -516,6 +535,12 @@ export function useChatSession() {
           return;
         }
         const isAbort = err instanceof DOMException && err.name === "AbortError";
+        if (!appliedOptimisticMessages) {
+          if (!isAbort) {
+            setErrorMessage(formatApiError(err, "Impossible de créer la conversation."));
+          }
+          return;
+        }
         if (!responseOpened) {
           setMessages(previousMessages);
           setFallbackNotice(previousFallbackNotice);
@@ -533,13 +558,14 @@ export function useChatSession() {
             .map((m) => (m.id === currentAssistantId ? { ...m, isStreaming: false } : m))
             .filter((m) => !(m.id === currentAssistantId && !m.content))
         );
-        if (!hasStreamStarted) {
+        if (!hasStreamStarted && conversationId) {
           await reconcileConversationMessages(conversationId, sessionLoadSeq, myStreamSeq);
         }
         void refreshConversations();
       } finally {
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
+          isStreamingRef.current = false;
           setIsStreaming(false);
         }
       }
@@ -547,7 +573,6 @@ export function useChatSession() {
     [
       activeConversationId,
       customSystemPrompt,
-      isStreaming,
       pendingAttachments,
       reconcileConversationMessages,
       refreshConversations,
@@ -558,7 +583,14 @@ export function useChatSession() {
 
   const regenerateReply = useCallback(
     async (assistantMessageId: string) => {
-      if (!activeConversationId || isStreaming) return;
+      if (!activeConversationId || isStreamingRef.current) return;
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      isStreamingRef.current = true;
+      const myStreamSeq = ++streamSeqRef.current;
+      const isCurrentStream = () => streamSeqRef.current === myStreamSeq;
+      setIsStreaming(true);
 
       setErrorMessage(null);
       const sessionLoadSeq = loadSeqRef.current;
@@ -586,16 +618,10 @@ export function useChatSession() {
         ];
       });
 
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
-      const myStreamSeq = ++streamSeqRef.current;
-      setIsStreaming(true);
-
       let currentAssistantId = tempAssistantId;
       let responseOpened = false;
       let hasStreamStarted = false;
       let receivedTerminalEvent = false;
-      const isCurrentStream = () => streamSeqRef.current === myStreamSeq;
 
       try {
         await regenerateConversationMessage(
@@ -727,6 +753,7 @@ export function useChatSession() {
       } finally {
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
+          isStreamingRef.current = false;
           setIsStreaming(false);
         }
       }
@@ -734,7 +761,6 @@ export function useChatSession() {
     [
       activeConversationId,
       customSystemPrompt,
-      isStreaming,
       reconcileConversationMessages,
       refreshConversations,
       selectedModelId,

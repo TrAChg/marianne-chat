@@ -83,15 +83,19 @@ export function fetchConversations(query?: string): Promise<ConversationSummary[
   return requestJson<ConversationSummary[]>(`/api/conversations${params}`);
 }
 
-export function createConversation(payload?: {
-  title?: string;
-  persona_id?: string;
-  system_prompt?: string | null;
-  model_id?: string;
-}): Promise<ConversationSummary> {
+export function createConversation(
+  payload?: {
+    title?: string;
+    persona_id?: string;
+    system_prompt?: string | null;
+    model_id?: string;
+  },
+  signal?: AbortSignal
+): Promise<ConversationSummary> {
   return requestJson<ConversationSummary>("/api/conversations", {
     method: "POST",
     body: JSON.stringify(payload ?? {}),
+    signal,
   });
 }
 

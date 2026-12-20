@@ -776,6 +776,127 @@ describe("useChatSession streaming hook", () => {
     ]);
     expect(result.current.isStreaming).toBe(false);
   });
+
+  it("blocks concurrent sendMessage and regenerateReply re-entry and prevents stale mount fetchConversations from overwriting created conversations", async () => {
+    const nowIso = new Date().toISOString();
+    let resolveInitialList!: (res: Response) => void;
+    let resolveCreate!: (res: Response) => void;
+    let createCalls = 0;
+    let regenCalls = 0;
+    let initialListCalls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && (!init?.method || init.method === "GET")) {
+        initialListCalls += 1;
+        if (initialListCalls === 1) {
+          return await new Promise<Response>((resolve) => {
+            resolveInitialList = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: "conv-once",
+              title: "Nouvelle conversation",
+              persona_id: "general",
+              system_prompt: null,
+              model_id: "auto",
+              created_at: nowIso,
+              updated_at: nowIso,
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/conversations") && init?.method === "POST") {
+        createCalls += 1;
+        return await new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+          resolveCreate = resolve;
+        });
+      }
+      if (url.endsWith("/api/conversations/conv-once/messages/stream")) {
+        return new Response(
+          createSseStream([
+            'event: meta\ndata: {"conversation_id":"conv-once","user_message_id":"u-once","assistant_message_id":"a-once","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+            'event: token\ndata: {"text":"Réponse unique"}\n\n',
+            'event: done\ndata: {"conversation_id":"conv-once","message_id":"a-once","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n',
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-once/messages/a-once/regenerate")) {
+        regenCalls += 1;
+        return new Response(
+          createSseStream([
+            'event: meta\ndata: {"conversation_id":"conv-once","user_message_id":"u-once","assistant_message_id":"a-once-2","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+            'event: token\ndata: {"text":"Régénérée"}\n\n',
+            'event: done\ndata: {"conversation_id":"conv-once","message_id":"a-once-2","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n',
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const { result } = renderHook(() => useChatSession());
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    await act(async () => {
+      p1 = result.current.sendMessage("Prompt double-cliqué");
+      p2 = result.current.sendMessage("Prompt double-cliqué");
+    });
+
+    expect(createCalls).toBe(1);
+    expect(result.current.isStreaming).toBe(true);
+
+    await act(async () => {
+      resolveCreate(
+        new Response(
+          JSON.stringify({
+            id: "conv-once",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: nowIso,
+            updated_at: nowIso,
+          }),
+          { status: 201 }
+        )
+      );
+      await Promise.all([p1, p2]);
+    });
+
+    expect(result.current.conversations.map((c) => c.id)).toEqual(["conv-once"]);
+
+    await act(async () => {
+      resolveInitialList(new Response(JSON.stringify([]), { status: 200 }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(result.current.conversations.map((c) => c.id)).toEqual(["conv-once"]);
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u-once", "a-once"]);
+
+    await act(async () => {
+      const r1 = result.current.regenerateReply("a-once");
+      const r2 = result.current.regenerateReply("a-once");
+      await Promise.all([r1, r2]);
+    });
+
+    expect(regenCalls).toBe(1);
+    expect(result.current.messages.map((m) => m.id)).toEqual(["u-once", "a-once-2"]);
+  });
 });
 
 describe("MarkdownRenderer monochrome KaTeX error handling", () => {
