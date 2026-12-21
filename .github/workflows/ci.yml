@@ -38,8 +38,14 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra dev --locked
 
+      - name: Check formatting with ruff
+        run: uv run --no-sync ruff format --check .
+
       - name: Lint with ruff
         run: uv run --no-sync ruff check .
+
+      - name: Typecheck with mypy
+        run: uv run --no-sync mypy app
 
       - name: Run pytest
         run: uv run --no-sync pytest
@@ -75,3 +81,18 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+  quality-gate:
+    name: Code quality gate (aislop)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run aislop quality gate
+        run: npx --yes aislop@0.25.1 ci --human

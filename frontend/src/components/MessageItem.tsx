@@ -4,6 +4,22 @@ import type { AttachmentItem, ChatMessage } from "../types/chat";
 import { AttachmentChip } from "./AttachmentChip";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
+interface CopyMessageButtonProps {
+  copied: boolean;
+  onCopy: () => void;
+  ariaLabel: string;
+  className: string;
+}
+
+function CopyMessageButton({ copied, onCopy, ariaLabel, className }: CopyMessageButtonProps) {
+  return (
+    <button type="button" onClick={onCopy} className={className} aria-label={ariaLabel}>
+      {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+      <span>{copied ? "Copié" : "Copier"}</span>
+    </button>
+  );
+}
+
 interface MessageItemProps {
   message: ChatMessage;
   isStreamingGlobal: boolean;
@@ -50,15 +66,12 @@ export function MessageItem({
             </span>
             {!isEditing && !isStreamingGlobal && (
               <div className="mc-no-print flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-                <button
-                  type="button"
-                  onClick={handleCopy}
+                <CopyMessageButton
+                  copied={copied}
+                  onCopy={handleCopy}
+                  ariaLabel="Copier le message"
                   className="inline-flex items-center gap-1 rounded-[2px] px-2 py-1 text-xs text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-strong)] hover:text-[var(--mc-ink-strong)] transition-colors cursor-pointer"
-                  aria-label="Copier le message"
-                >
-                  {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  <span>{copied ? "Copié" : "Copier"}</span>
-                </button>
+                />
                 <button
                   type="button"
                   onClick={() => {
@@ -169,15 +182,12 @@ export function MessageItem({
 
           {!message.isStreaming && message.content && (
             <div className="mc-no-print flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-              <button
-                type="button"
-                onClick={handleCopy}
+              <CopyMessageButton
+                copied={copied}
+                onCopy={handleCopy}
+                ariaLabel="Copier la réponse"
                 className="inline-flex items-center gap-1.5 rounded-[2px] px-2 py-1 text-xs text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface)] hover:text-[var(--mc-ink-strong)] transition-colors cursor-pointer"
-                aria-label="Copier la réponse"
-              >
-                {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{copied ? "Copié" : "Copier"}</span>
-              </button>
+              />
               {!isStreamingGlobal && (
                 <button
                   type="button"

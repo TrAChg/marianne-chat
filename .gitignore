@@ -27,6 +27,9 @@ build/
 .vite/
 coverage/
 
+# Quality tooling local state
+.aislop/history.jsonl
+
 # OS / Editor
 .DS_Store
 Thumbs.db

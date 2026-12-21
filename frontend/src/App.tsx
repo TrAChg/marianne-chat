@@ -1,5 +1,5 @@
 import { RotateCw, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { AttachmentPreviewModal } from "./components/AttachmentPreviewModal";
 import { Composer } from "./components/Composer";
 import { MessageList } from "./components/MessageList";
@@ -11,18 +11,26 @@ import { useTheme } from "./hooks/useTheme";
 import { downloadConversationMarkdown } from "./lib/exportConversation";
 import type { AttachmentItem } from "./types/chat";
 
-export function App() {
-  const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 768 : true
-  );
-  const [isPromptDrawerOpen, setIsPromptDrawerOpen] = useState(false);
-  const [previewAttachment, setPreviewAttachment] = useState<AttachmentItem | null>(null);
+interface KeyboardShortcutOptions {
+  isSidebarOpen: boolean;
+  isPromptDrawerOpen: boolean;
+  previewAttachment: AttachmentItem | null;
+  searchInputRef: MutableRefObject<HTMLInputElement | null>;
+  setIsSidebarOpen: (open: boolean) => void;
+  setIsPromptDrawerOpen: (open: boolean) => void;
+  setPreviewAttachment: (att: AttachmentItem | null) => void;
+}
 
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+function useAppKeyboardShortcuts({
+  isSidebarOpen,
+  isPromptDrawerOpen,
+  previewAttachment,
+  searchInputRef,
+  setIsSidebarOpen,
+  setIsPromptDrawerOpen,
+  setPreviewAttachment,
+}: KeyboardShortcutOptions) {
   const pendingSearchFocusRef = useRef(false);
-
-  const { theme, toggleTheme } = useTheme();
-  const session = useChatSession();
 
   useEffect(() => {
     if (isSidebarOpen && pendingSearchFocusRef.current) {
@@ -30,7 +38,7 @@ export function App() {
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     }
-  }, [isSidebarOpen]);
+  }, [isSidebarOpen, searchInputRef]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -66,7 +74,149 @@ export function App() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [previewAttachment, isPromptDrawerOpen, isSidebarOpen]);
+  }, [
+    previewAttachment,
+    isPromptDrawerOpen,
+    isSidebarOpen,
+    searchInputRef,
+    setIsSidebarOpen,
+    setIsPromptDrawerOpen,
+    setPreviewAttachment,
+  ]);
+}
+
+interface StatusBannersProps {
+  isWakingBackend: boolean;
+  wakeAttempt: number;
+  wakeMaxAttempts: number;
+  wakeFailed: boolean;
+  errorMessage: string | null;
+  onRetryBoot: () => void;
+  onDismissError: () => void;
+}
+
+function StatusBanners({
+  isWakingBackend,
+  wakeAttempt,
+  wakeMaxAttempts,
+  wakeFailed,
+  errorMessage,
+  onRetryBoot,
+  onDismissError,
+}: StatusBannersProps) {
+  return (
+    <>
+      {isWakingBackend && (
+        <div className="mc-no-print mx-auto w-full max-w-[760px] px-4 sm:px-6 pb-2">
+          <div
+            role="status"
+            aria-live="polite"
+            className="mc-notice flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="mc-pulse-dot shrink-0" aria-hidden="true" />
+              <span>
+                <strong className="font-bold text-[var(--mc-ink-strong)]">
+                  Réveil du serveur…
+                </strong>{" "}
+                <span className="text-[var(--mc-ink-muted)]">
+                  Démarrage de l&apos;instance backend, reconnexion automatique.
+                </span>
+              </span>
+            </div>
+            {wakeAttempt > 0 && (
+              <span className="font-mono text-[11px] text-[var(--mc-ink-muted)]">
+                tentative {wakeAttempt}/{wakeMaxAttempts}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {wakeFailed && !isWakingBackend && (
+        <div className="mc-no-print mx-auto w-full max-w-[760px] px-4 sm:px-6 pb-2">
+          <div
+            role="alert"
+            className="mc-notice flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs"
+          >
+            <span>
+              Le serveur met plus de temps que prévu à démarrer. Relancez la connexion lorsque
+              l&apos;instance est prête.
+            </span>
+            <button
+              type="button"
+              onClick={onRetryBoot}
+              className="inline-flex items-center gap-1.5 rounded-[2px] bg-[var(--mc-action-bg)] px-2.5 py-1 text-xs font-medium text-[var(--mc-action-ink)] hover:bg-[var(--mc-action-hover)] cursor-pointer"
+            >
+              <RotateCw className="h-3 w-3" />
+              <span>Réessayer</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="mc-no-print mx-auto w-full max-w-[760px] px-4 sm:px-6 pb-2">
+          <div
+            role="alert"
+            className="mc-notice flex items-center justify-between gap-3 px-4 py-2.5 text-xs"
+          >
+            <span>{errorMessage}</span>
+            <button
+              type="button"
+              onClick={onDismissError}
+              aria-label="Fermer l'alerte"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+interface PrintTranscriptHeaderProps {
+  title: string;
+  personaName?: string;
+}
+
+function PrintTranscriptHeader({ title, personaName }: PrintTranscriptHeaderProps) {
+  return (
+    <div className="mc-print-header mx-auto w-full max-w-[760px] px-4 sm:px-6">
+      <div className="text-[10px] font-bold uppercase tracking-widest text-[var(--mc-ink-muted)]">
+        Marianne Chat · Transcription
+      </div>
+      <h1 className="mt-1 mb-1 text-xl font-bold text-[var(--mc-ink-strong)]">{title}</h1>
+      <div className="font-mono text-[11px] text-[var(--mc-ink-muted)]">
+        {personaName ? `Persona : ${personaName} · ` : ""}
+        Imprimé le {new Date().toLocaleDateString("fr-FR")}
+      </div>
+    </div>
+  );
+}
+
+export function App() {
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 768 : true
+  );
+  const [isPromptDrawerOpen, setIsPromptDrawerOpen] = useState(false);
+  const [previewAttachment, setPreviewAttachment] = useState<AttachmentItem | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const { theme, toggleTheme } = useTheme();
+  const session = useChatSession();
+
+  useAppKeyboardShortcuts({
+    isSidebarOpen,
+    isPromptDrawerOpen,
+    previewAttachment,
+    searchInputRef,
+    setIsSidebarOpen,
+    setIsPromptDrawerOpen,
+    setPreviewAttachment,
+  });
 
   const activePersona = session.personas.find((p) => p.id === session.selectedPersonaId);
   const conversationTitle = session.activeConversationTitle || "Nouvelle conversation";
@@ -80,10 +230,6 @@ export function App() {
       modelId: session.selectedModelId,
       messages: session.messages,
     });
-  };
-
-  const handlePrint = () => {
-    window.print();
   };
 
   return (
@@ -145,93 +291,24 @@ export function App() {
           onPromptDrawerOpenChange={setIsPromptDrawerOpen}
           canExport={hasExportableMessages}
           onExportMarkdown={handleExportMarkdown}
-          onPrint={handlePrint}
+          onPrint={() => window.print()}
           theme={theme}
           onToggleTheme={toggleTheme}
         />
 
-        {session.isWakingBackend && (
-          <div className="mc-no-print mx-auto w-full max-w-[760px] px-4 sm:px-6 pb-2">
-            <div
-              role="status"
-              aria-live="polite"
-              className="mc-notice flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
-            >
-              <div className="flex items-center gap-2.5">
-                <span className="mc-pulse-dot shrink-0" aria-hidden="true" />
-                <span>
-                  <strong className="font-bold text-[var(--mc-ink-strong)]">
-                    Réveil du serveur…
-                  </strong>{" "}
-                  <span className="text-[var(--mc-ink-muted)]">
-                    Démarrage de l&apos;instance backend, reconnexion automatique.
-                  </span>
-                </span>
-              </div>
-              {session.wakeAttempt > 0 && (
-                <span className="font-mono text-[11px] text-[var(--mc-ink-muted)]">
-                  tentative {session.wakeAttempt}/{session.wakeMaxAttempts}
-                </span>
-              )}
-            </div>
-          </div>
-        )}
-
-        {session.wakeFailed && !session.isWakingBackend && (
-          <div className="mc-no-print mx-auto w-full max-w-[760px] px-4 sm:px-6 pb-2">
-            <div
-              role="alert"
-              className="mc-notice flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs"
-            >
-              <span>
-                Le serveur met plus de temps que prévu à démarrer. Relancez la connexion lorsque
-                l&apos;instance est prête.
-              </span>
-              <button
-                type="button"
-                onClick={session.retryBackendBoot}
-                className="inline-flex items-center gap-1.5 rounded-[2px] bg-[var(--mc-action-bg)] px-2.5 py-1 text-xs font-medium text-[var(--mc-action-ink)] hover:bg-[var(--mc-action-hover)] cursor-pointer"
-              >
-                <RotateCw className="h-3 w-3" />
-                <span>Réessayer</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {session.errorMessage && (
-          <div className="mc-no-print mx-auto w-full max-w-[760px] px-4 sm:px-6 pb-2">
-            <div
-              role="alert"
-              className="mc-notice flex items-center justify-between gap-3 px-4 py-2.5 text-xs"
-            >
-              <span>{session.errorMessage}</span>
-              <button
-                type="button"
-                onClick={session.dismissError}
-                aria-label="Fermer l'alerte"
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] text-[var(--mc-ink)] hover:bg-[var(--mc-surface-strong)] cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
+        <StatusBanners
+          isWakingBackend={session.isWakingBackend}
+          wakeAttempt={session.wakeAttempt}
+          wakeMaxAttempts={session.wakeMaxAttempts}
+          wakeFailed={session.wakeFailed}
+          errorMessage={session.errorMessage}
+          onRetryBoot={session.retryBackendBoot}
+          onDismissError={session.dismissError}
+        />
 
         <div className="mc-print-scroll flex flex-1 flex-col overflow-y-auto">
           {hasExportableMessages && (
-            <div className="mc-print-header mx-auto w-full max-w-[760px] px-4 sm:px-6">
-              <div className="text-[10px] font-bold uppercase tracking-widest text-[var(--mc-ink-muted)]">
-                Marianne Chat · Transcription
-              </div>
-              <h1 className="mt-1 mb-1 text-xl font-bold text-[var(--mc-ink-strong)]">
-                {conversationTitle}
-              </h1>
-              <div className="font-mono text-[11px] text-[var(--mc-ink-muted)]">
-                {activePersona ? `Persona : ${activePersona.name} · ` : ""}
-                Imprimé le {new Date().toLocaleDateString("fr-FR")}
-              </div>
-            </div>
+            <PrintTranscriptHeader title={conversationTitle} personaName={activePersona?.name} />
           )}
 
           {session.isLoadingConversation ? (

@@ -285,13 +285,13 @@
 }
 
 .mc-prose .katex,
-.mc-prose .katex-display {
+.mc-prose .katex-display { /* aislop-ignore ai-slop/unused-css */
   color: var(--mc-ink);
   overflow-x: auto;
   overflow-y: hidden;
 }
 
-[data-theme="dark"] .mc-prose .katex-error,
+[data-theme="dark"] .mc-prose .katex-error, /* aislop-ignore ai-slop/unused-css */
 [data-theme="dark"] .mc-prose .katex [style*="color"] {
   color: var(--mc-ink) !important;
 }

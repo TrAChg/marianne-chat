@@ -221,6 +221,7 @@ describe("useChatSession streaming hook", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -906,6 +907,80 @@ describe("useChatSession streaming hook", () => {
 
     expect(regenCalls).toBe(1);
     expect(result.current.messages.map((m) => m.id)).toEqual(["u-once", "a-once-2"]);
+  });
+
+  it("does not re-poll conversations on re-renders and only fetches once per debounced search change", async () => {
+    vi.useFakeTimers();
+    const conversationListUrls: string[] = [];
+    const nowIso = new Date().toISOString();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+      }
+      if (url.endsWith("/api/personas")) {
+        return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+      }
+      if (url.includes("/api/conversations") && (!init?.method || init.method === "GET")) {
+        conversationListUrls.push(url);
+        return new Response(
+          JSON.stringify([
+            {
+              id: "conv-idle",
+              title: "Budget annuel",
+              persona_id: "general",
+              system_prompt: null,
+              model_id: "auto",
+              created_at: nowIso,
+              updated_at: nowIso,
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const { result } = renderHook(() => useChatSession());
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.personas).toHaveLength(2);
+    expect(conversationListUrls).toHaveLength(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(conversationListUrls).toHaveLength(1);
+
+    await act(async () => {
+      await result.current.changeModel("gemini-3.8-flash");
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(conversationListUrls).toHaveLength(1);
+
+    act(() => {
+      result.current.setSearchQuery("budget");
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(179);
+    });
+    expect(conversationListUrls).toHaveLength(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(conversationListUrls).toHaveLength(2);
+    expect(conversationListUrls[1]).toContain("?q=budget");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(conversationListUrls).toHaveLength(2);
   });
 });
 

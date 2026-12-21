@@ -78,9 +78,7 @@ def _resolve_target_mime(declared_mime: str | None, filename: str) -> str:
 
     raise HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
-        detail=(
-            "Unsupported file type. Allowed formats: PNG, JPEG, WEBP, PDF, TXT, and MD."
-        ),
+        detail=("Unsupported file type. Allowed formats: PNG, JPEG, WEBP, PDF, TXT, and MD."),
     )
 
 

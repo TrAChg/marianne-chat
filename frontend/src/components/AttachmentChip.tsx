@@ -73,6 +73,24 @@ function useAttachmentImageThumbnail(attachmentId: string, enabled: boolean) {
   return { ...state, markError };
 }
 
+interface RemoveAttachmentButtonProps {
+  attachment: AttachmentItem;
+  onRemove: (id: string) => void;
+}
+
+function RemoveAttachmentButton({ attachment, onRemove }: RemoveAttachmentButtonProps) {
+  return (
+    <button
+      type="button"
+      onClick={() => onRemove(attachment.id)}
+      aria-label={`Retirer ${attachment.filename}`}
+      className="ml-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-active)] hover:text-[var(--mc-ink-strong)] cursor-pointer"
+    >
+      <X className="h-3 w-3" />
+    </button>
+  );
+}
+
 interface AttachmentChipProps {
   attachment: AttachmentItem;
   variant: "compact" | "card";
@@ -143,81 +161,62 @@ export function AttachmentChip({
     );
   }
 
-  if (attachment.is_image && variant === "compact") {
-    return (
-      <div className="inline-flex items-center gap-1 rounded-[2px] bg-[var(--mc-surface-strong)] p-1 pr-1.5 text-xs text-[var(--mc-ink)]">
-        <button
-          type="button"
-          onClick={handlePreview}
-          aria-label={previewLabel}
-          className="inline-flex items-center gap-2 rounded-[2px] px-1 py-0.5 text-left hover:bg-[var(--mc-surface-active)] transition-colors cursor-pointer"
-        >
-          {thumbnail.status === "ready" && thumbnail.url ? (
-            <img
-              src={thumbnail.url}
-              alt={attachment.filename}
-              onError={thumbnail.markError}
-              className="h-10 w-10 shrink-0 rounded-[2px] bg-[var(--mc-canvas)] object-cover"
-            />
-          ) : thumbnail.status === "error" ? (
-            <ImageOff
-              className="h-3.5 w-3.5 shrink-0 text-[var(--mc-ink-muted)]"
-              aria-hidden="true"
-            />
-          ) : (
-            <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[2px] bg-[var(--mc-surface-active)] text-[var(--mc-ink-muted)]">
-              <ImageIcon className="h-4 w-4" aria-hidden="true" />
-            </span>
-          )}
-          <span className="flex min-w-0 flex-col">
-            <span className="max-w-[160px] truncate font-medium">{attachment.filename}</span>
-            <span className="text-[11px] text-[var(--mc-ink-muted)]">
-              {thumbnail.status === "error"
-                ? "Fichier indisponible"
-                : formatFileSize(attachment.size_bytes)}
-            </span>
-          </span>
-        </button>
-
-        {onRemove && (
-          <button
-            type="button"
-            onClick={() => onRemove(attachment.id)}
-            aria-label={`Retirer ${attachment.filename}`}
-            className="ml-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-active)] hover:text-[var(--mc-ink-strong)] cursor-pointer"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        )}
-      </div>
-    );
-  }
-
   if (variant === "compact") {
+    const containerPadding = attachment.is_image ? "p-1 pr-1.5" : "pl-1 pr-1.5 py-0.5";
+    const buttonClasses = attachment.is_image
+      ? "inline-flex items-center gap-2 rounded-[2px] px-1 py-0.5 text-left hover:bg-[var(--mc-surface-active)] transition-colors cursor-pointer"
+      : "inline-flex items-center gap-1.5 rounded-[2px] px-1.5 py-0.5 text-left hover:bg-[var(--mc-surface-active)] transition-colors cursor-pointer";
+
     return (
-      <div className="inline-flex items-center gap-1 rounded-[2px] bg-[var(--mc-surface-strong)] pl-1 pr-1.5 py-0.5 text-xs text-[var(--mc-ink)]">
+      <div
+        className={`inline-flex items-center gap-1 rounded-[2px] bg-[var(--mc-surface-strong)] ${containerPadding} text-xs text-[var(--mc-ink)]`}
+      >
         <button
           type="button"
           onClick={handlePreview}
           aria-label={previewLabel}
-          className="inline-flex items-center gap-1.5 rounded-[2px] px-1.5 py-0.5 text-left hover:bg-[var(--mc-surface-active)] transition-colors cursor-pointer"
+          className={buttonClasses}
         >
-          <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="max-w-[180px] truncate font-medium">{attachment.filename}</span>
-          <span className="text-[var(--mc-ink-muted)]">
-            {formatFileSize(attachment.size_bytes)}
-          </span>
+          {attachment.is_image ? (
+            <>
+              {thumbnail.status === "ready" && thumbnail.url ? (
+                <img
+                  src={thumbnail.url}
+                  alt={attachment.filename}
+                  onError={thumbnail.markError}
+                  className="h-10 w-10 shrink-0 rounded-[2px] bg-[var(--mc-canvas)] object-cover"
+                />
+              ) : thumbnail.status === "error" ? (
+                <ImageOff
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--mc-ink-muted)]"
+                  aria-hidden="true"
+                />
+              ) : (
+                <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[2px] bg-[var(--mc-surface-active)] text-[var(--mc-ink-muted)]">
+                  <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                </span>
+              )}
+              <span className="flex min-w-0 flex-col">
+                <span className="max-w-[160px] truncate font-medium">{attachment.filename}</span>
+                <span className="text-[11px] text-[var(--mc-ink-muted)]">
+                  {thumbnail.status === "error"
+                    ? "Fichier indisponible"
+                    : formatFileSize(attachment.size_bytes)}
+                </span>
+              </span>
+            </>
+          ) : (
+            <>
+              <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="max-w-[180px] truncate font-medium">{attachment.filename}</span>
+              <span className="text-[var(--mc-ink-muted)]">
+                {formatFileSize(attachment.size_bytes)}
+              </span>
+            </>
+          )}
         </button>
-        {onRemove && (
-          <button
-            type="button"
-            onClick={() => onRemove(attachment.id)}
-            aria-label={`Retirer ${attachment.filename}`}
-            className="ml-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-active)] hover:text-[var(--mc-ink-strong)] cursor-pointer"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        )}
+
+        {onRemove && <RemoveAttachmentButton attachment={attachment} onRemove={onRemove} />}
       </div>
     );
   }

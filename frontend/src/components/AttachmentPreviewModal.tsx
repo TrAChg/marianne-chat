@@ -48,6 +48,99 @@ async function readBlobAsText(blob: Blob): Promise<string> {
   });
 }
 
+async function resolveBlobPreview(
+  attachment: AttachmentItem,
+  blob: Blob,
+  createdUrl: string | null
+): Promise<PreviewState> {
+  if (attachment.is_image) {
+    return createdUrl
+      ? { status: "image", blobUrl: createdUrl }
+      : {
+          status: "unavailable",
+          message: "Impossible d'afficher l'aperçu de cette image dans ce navigateur.",
+        };
+  }
+
+  if (attachment.mime_type === "application/pdf") {
+    return createdUrl
+      ? { status: "pdf", blobUrl: createdUrl }
+      : {
+          status: "unavailable",
+          message: "Impossible d'afficher l'aperçu de ce document PDF dans ce navigateur.",
+        };
+  }
+
+  const textContent = await readBlobAsText(blob);
+  return {
+    status: "text",
+    blobUrl: createdUrl,
+    textContent,
+    isMarkdown: attachment.mime_type === "text/markdown",
+  };
+}
+
+async function resolveExpiredFallback(
+  attachment: AttachmentItem,
+  signal: AbortSignal
+): Promise<PreviewState> {
+  if (attachment.is_image) {
+    return {
+      status: "unavailable",
+      message: "Le fichier image original a expiré sur le serveur et n'est plus disponible.",
+    };
+  }
+
+  const expiredMessage =
+    "Le fichier original a expiré sur le serveur et aucun texte extrait n'est disponible.";
+
+  try {
+    const fallback = await fetchAttachmentText(attachment.id, signal);
+    if (fallback.extracted_text && fallback.extracted_text.trim().length > 0) {
+      return {
+        status: "expired-text",
+        extractedText: fallback.extracted_text,
+        isMarkdown: attachment.mime_type === "text/markdown",
+      };
+    }
+    return { status: "unavailable", message: expiredMessage };
+  } catch {
+    return { status: "unavailable", message: expiredMessage };
+  }
+}
+
+async function fetchAttachmentPreviewState(
+  attachment: AttachmentItem,
+  signal: AbortSignal,
+  isCancelled: () => boolean,
+  onBlobUrlCreated: (url: string | null) => void
+): Promise<PreviewState | null> {
+  try {
+    const blob = await fetchAttachmentBlob(attachment.id, signal);
+    if (isCancelled()) return null;
+
+    const createdUrl = createBlobUrl(blob);
+    if (isCancelled()) {
+      revokeBlobUrl(createdUrl);
+      return null;
+    }
+    onBlobUrlCreated(createdUrl);
+
+    const nextState = await resolveBlobPreview(attachment, blob, createdUrl);
+    return isCancelled() ? null : nextState;
+  } catch (err) {
+    if (isCancelled()) return null;
+    if (isAttachmentExpiredError(err)) {
+      const fallbackState = await resolveExpiredFallback(attachment, signal);
+      return isCancelled() ? null : fallbackState;
+    }
+    return {
+      status: "unavailable",
+      message: "Impossible de charger l'aperçu de cette pièce jointe.",
+    };
+  }
+}
+
 export function AttachmentPreviewModal({
   attachment,
   onClose,
@@ -70,103 +163,21 @@ export function AttachmentPreviewModal({
     let cancelled = false;
     let activeBlobUrl: string | null = null;
     const controller = new AbortController();
-    const isMarkdown = attachment.mime_type === "text/markdown";
 
     setPreview({ status: "loading" });
 
-    const loadPreview = async () => {
-      try {
-        const blob = await fetchAttachmentBlob(attachment.id, controller.signal);
-        if (cancelled) return;
-
-        const createdUrl = createBlobUrl(blob);
-        if (cancelled) {
-          revokeBlobUrl(createdUrl);
-          return;
-        }
-        activeBlobUrl = createdUrl;
-
-        if (attachment.is_image) {
-          if (!createdUrl) {
-            setPreview({
-              status: "unavailable",
-              message: "Impossible d'afficher l'aperçu de cette image dans ce navigateur.",
-            });
-            return;
-          }
-          setPreview({ status: "image", blobUrl: createdUrl });
-          return;
-        }
-
-        if (attachment.mime_type === "application/pdf") {
-          if (!createdUrl) {
-            setPreview({
-              status: "unavailable",
-              message: "Impossible d'afficher l'aperçu de ce document PDF dans ce navigateur.",
-            });
-            return;
-          }
-          setPreview({ status: "pdf", blobUrl: createdUrl });
-          return;
-        }
-
-        const textContent = await readBlobAsText(blob);
-        if (cancelled) return;
-        setPreview({
-          status: "text",
-          blobUrl: createdUrl,
-          textContent,
-          isMarkdown,
-        });
-      } catch (err) {
-        if (cancelled) return;
-
-        if (isAttachmentExpiredError(err)) {
-          if (attachment.is_image) {
-            setPreview({
-              status: "unavailable",
-              message:
-                "Le fichier image original a expiré sur le serveur et n'est plus disponible.",
-            });
-            return;
-          }
-
-          try {
-            const fallback = await fetchAttachmentText(attachment.id, controller.signal);
-            if (cancelled) return;
-            if (fallback.extracted_text && fallback.extracted_text.trim().length > 0) {
-              setPreview({
-                status: "expired-text",
-                extractedText: fallback.extracted_text,
-                isMarkdown,
-              });
-            } else {
-              setPreview({
-                status: "unavailable",
-                message:
-                  "Le fichier original a expiré sur le serveur et aucun texte extrait n'est disponible.",
-              });
-            }
-          } catch {
-            if (!cancelled) {
-              setPreview({
-                status: "unavailable",
-                message:
-                  "Le fichier original a expiré sur le serveur et aucun texte extrait n'est disponible.",
-              });
-            }
-          }
-          return;
-        }
-
-        setPreview({
-          status: "unavailable",
-          message: "Impossible de charger l'aperçu de cette pièce jointe.",
-        });
+    void fetchAttachmentPreviewState(
+      attachment,
+      controller.signal,
+      () => cancelled,
+      (url) => {
+        activeBlobUrl = url;
       }
-    };
-
-    void loadPreview();
+    ).then((nextState) => {
+      if (nextState) {
+        setPreview(nextState);
+      }
+    });
 
     return () => {
       cancelled = true;
