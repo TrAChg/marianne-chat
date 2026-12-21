@@ -24,14 +24,15 @@ See [docs/architecture.md](docs/architecture.md) for the full system architectur
 
 ```
 marianne-chat/
-├── .github/workflows/ci.yml     # GitHub Actions CI (backend uv/ruff/pytest + frontend checks/build)
+├── .aislop/config.yml           # Code quality gate threshold (aislop >= 95)
+├── .github/workflows/ci.yml     # GitHub Actions CI (backend uv/ruff/mypy/pytest, frontend checks/build, aislop gate)
 ├── backend/                     # Python 3.12+, uv, FastAPI, SQLAlchemy 2.0 async + aiosqlite
 │   ├── app/
 │   │   ├── api/routes/          # REST + SSE endpoints (meta, conversations, files, chat)
 │   │   ├── core/                # Config, personas, sliding-window IP rate limiter, visitor session
 │   │   ├── db/                  # Async SQLite engine & ORM models (conversations, messages, attachments)
 │   │   ├── schemas/             # Pydantic request/response contracts
-│   │   ├── services/            # Google GenAI streaming fallback client & file validator/extractor
+│   │   ├── services/            # Google GenAI streaming fallback client, SSE chat stream orchestration & file validator/extractor
 │   │   └── main.py              # FastAPI application factory, security headers middleware & lifespan
 │   ├── tests/                   # Offline pytest + httpx suite with mocked Gemini streaming client
 │   ├── Dockerfile               # Deterministic uv-backed non-root container with healthcheck
@@ -40,7 +41,7 @@ marianne-chat/
 ├── frontend/                    # React 19, Vite, TypeScript, Tailwind CSS v4
 │   ├── src/
 │   │   ├── components/          # Sidebar, TopBar, WelcomeScreen, MessageList, MessageItem, MarkdownRenderer, Composer, AttachmentChip, AttachmentPreviewModal
-│   │   ├── hooks/               # useChatSession (SSE streaming, AbortController, cold-start wake-up retry, TTFT), useTheme
+│   │   ├── hooks/               # useChatSession (composed with useChatStreaming, useConversationActions, useBackendWakeup, streamHelpers), useTheme
 │   │   ├── lib/                 # API client, SSE parser, X-Client-ID, date grouping, Markdown export, theme persistence
 │   │   ├── styles/              # dsfr-monochrome.css (Marianne fonts, Light/Dark tokens, @media print layout)
 │   │   └── test/                # Vitest + Testing Library test suite
@@ -138,7 +139,7 @@ Open [http://localhost:8080](http://localhost:8080).
 
 ## Testing & Verification
 
-All automated tests run completely offline without requiring a live `GEMINI_API_KEY` and are enforced on every pull request by [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+All automated checks and tests run completely offline without requiring a live `GEMINI_API_KEY` and are enforced on every pull request by [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (alongside the `aislop` quality gate configured in [`.aislop/config.yml`](.aislop/config.yml)):
 
 ```bash
 # Run everything via Makefile
@@ -146,8 +147,9 @@ make lint
 make test
 
 # Or individually:
-cd backend && uv run --extra dev --frozen ruff check . && uv run --extra dev --frozen pytest -v
+cd backend && uv run --extra dev --frozen ruff format --check . && uv run --extra dev --frozen ruff check . && uv run --extra dev --frozen mypy app && uv run --extra dev --frozen pytest -v
 cd frontend && npm run typecheck && npm run lint && npm run test && npm run build
+npx --yes aislop@0.25.1 ci --human
 ```
 
 ---
