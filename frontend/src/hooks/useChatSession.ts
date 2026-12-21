@@ -133,6 +133,7 @@ export function useChatSession() {
   const isFirstSearchEffectRef = useRef(true);
 
   const actions = useConversationActions(core.state.activeConversationId, core.refs, core.setters);
+  const { refreshConversations, reconcileConversationMessages } = actions;
   const wakeup = useBackendWakeup({
     setModelsCatalog: core.setModelsCatalog,
     setPersonas: core.setPersonas,
@@ -141,7 +142,7 @@ export function useChatSession() {
     searchQueryRef: core.refs.searchQueryRef,
     listSeqRef: core.refs.listSeqRef,
     isWakingBackendRef: core.refs.isWakingBackendRef,
-    refreshConversations: actions.refreshConversations,
+    refreshConversations,
   });
 
   useEffect(() => {
@@ -152,11 +153,11 @@ export function useChatSession() {
     if (core.refs.isWakingBackendRef.current) return;
     const timer = window.setTimeout(() => {
       if (!core.refs.isWakingBackendRef.current) {
-        void actions.refreshConversations(core.state.searchQuery);
+        void refreshConversations(core.state.searchQuery);
       }
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [core.state.searchQuery, actions, core.refs]);
+  }, [core.state.searchQuery, refreshConversations, core.refs]);
 
   const streamingParams = useMemo(
     () => ({
@@ -169,8 +170,8 @@ export function useChatSession() {
       fallbackNoticeRef: core.fallbackNoticeRef,
       refs: core.refs,
       setters: core.setters,
-      reconcileConversationMessages: actions.reconcileConversationMessages,
-      refreshConversations: actions.refreshConversations,
+      reconcileConversationMessages,
+      refreshConversations,
     }),
     [
       core.state.activeConversationId,
@@ -182,8 +183,8 @@ export function useChatSession() {
       core.fallbackNoticeRef,
       core.refs,
       core.setters,
-      actions.reconcileConversationMessages,
-      actions.refreshConversations,
+      reconcileConversationMessages,
+      refreshConversations,
     ]
   );
 
