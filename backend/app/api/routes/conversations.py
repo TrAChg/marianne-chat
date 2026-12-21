@@ -3,9 +3,10 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import get_client_id, get_db, get_file_processor
+from app.api.deps import get_db, get_file_processor
 from app.core.config import MODEL_CATALOG
 from app.core.personas import DEFAULT_PERSONA_ID, PERSONA_BY_ID
+from app.core.session import resolve_client_id
 from app.db.models import Attachment, Conversation, Message, utc_now
 from app.schemas.api import (
     AttachmentResponse,
@@ -97,7 +98,7 @@ def _to_detail(conv: Conversation) -> ConversationDetailResponse:
 @router.get("", response_model=list[ConversationSummaryResponse])
 async def list_conversations(
     q: str | None = Query(default=None, max_length=200),
-    client_id: str = Depends(get_client_id),
+    client_id: str = Depends(resolve_client_id),
     db: AsyncSession = Depends(get_db),
 ) -> list[ConversationSummaryResponse]:
     stmt = select(Conversation).where(Conversation.client_id == client_id)
@@ -129,7 +130,7 @@ async def list_conversations(
 )
 async def create_conversation(
     payload: ConversationCreateRequest | None = None,
-    client_id: str = Depends(get_client_id),
+    client_id: str = Depends(resolve_client_id),
     db: AsyncSession = Depends(get_db),
 ) -> ConversationSummaryResponse:
     body = payload or ConversationCreateRequest()
@@ -154,7 +155,7 @@ async def create_conversation(
 @router.get("/{conversation_id}", response_model=ConversationDetailResponse)
 async def get_conversation(
     conversation_id: str,
-    client_id: str = Depends(get_client_id),
+    client_id: str = Depends(resolve_client_id),
     db: AsyncSession = Depends(get_db),
 ) -> ConversationDetailResponse:
     stmt = (
@@ -179,7 +180,7 @@ async def get_conversation(
 async def update_conversation(
     conversation_id: str,
     payload: ConversationUpdateRequest,
-    client_id: str = Depends(get_client_id),
+    client_id: str = Depends(resolve_client_id),
     db: AsyncSession = Depends(get_db),
 ) -> ConversationSummaryResponse:
     stmt = select(Conversation).where(
@@ -223,7 +224,7 @@ async def update_conversation(
 @router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_conversation(
     conversation_id: str,
-    client_id: str = Depends(get_client_id),
+    client_id: str = Depends(resolve_client_id),
     db: AsyncSession = Depends(get_db),
     file_processor: FileProcessor = Depends(get_file_processor),
 ) -> None:

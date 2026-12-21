@@ -5,7 +5,7 @@ import pytest
 from google.genai import errors as genai_errors
 from sqlalchemy import text
 
-from app.api.routes.chat import _stream_assistant_response
+from app.services.chat_stream import AssistantStreamContext, stream_assistant_response
 from app.services.llm_client import ChatMessage
 from tests.conftest import FakeChunk, parse_sse_events
 from tests.test_files import _make_minimal_pdf_bytes, _make_png_bytes
@@ -257,16 +257,18 @@ async def test_partial_stream_persisted_on_cancel_generatorexit_and_deleted_conv
 
     async with client:
         conv1 = (await client.post("/api/conversations", headers=headers)).json()["id"]
-        gen1 = _stream_assistant_response(
-            db_manager=db_manager,
-            llm_service=llm_service,
-            conversation_id=conv1,
-            user_message_id="u-cancel",
-            chat_history=[ChatMessage(role="user", content="Bonjour")],
-            system_prompt="Help",
-            requested_model="auto",
-            should_auto_title=False,
-            first_user_prompt="Bonjour",
+        gen1 = stream_assistant_response(
+            AssistantStreamContext(
+                db_manager=db_manager,
+                llm_service=llm_service,
+                conversation_id=conv1,
+                user_message_id="u-cancel",
+                chat_history=[ChatMessage(role="user", content="Bonjour")],
+                system_prompt="Help",
+                requested_model="auto",
+                should_auto_title=False,
+                first_user_prompt="Bonjour",
+            )
         )
         with anyio.CancelScope() as scope:
             seen_tokens = 0
@@ -282,16 +284,18 @@ async def test_partial_stream_persisted_on_cancel_generatorexit_and_deleted_conv
         assert detail1["messages"][0]["content"] == "Début interrompu"
 
         conv2 = (await client.post("/api/conversations", headers=headers)).json()["id"]
-        gen2 = _stream_assistant_response(
-            db_manager=db_manager,
-            llm_service=llm_service,
-            conversation_id=conv2,
-            user_message_id="u-genexit",
-            chat_history=[ChatMessage(role="user", content="Bonjour")],
-            system_prompt="Help",
-            requested_model="auto",
-            should_auto_title=False,
-            first_user_prompt="Bonjour",
+        gen2 = stream_assistant_response(
+            AssistantStreamContext(
+                db_manager=db_manager,
+                llm_service=llm_service,
+                conversation_id=conv2,
+                user_message_id="u-genexit",
+                chat_history=[ChatMessage(role="user", content="Bonjour")],
+                system_prompt="Help",
+                requested_model="auto",
+                should_auto_title=False,
+                first_user_prompt="Bonjour",
+            )
         )
         first_meta = await anext(gen2)
         assert first_meta.startswith("event: meta")
@@ -304,16 +308,18 @@ async def test_partial_stream_persisted_on_cancel_generatorexit_and_deleted_conv
         assert detail2["messages"][0]["content"] == "Début "
 
         conv3 = (await client.post("/api/conversations", headers=headers)).json()["id"]
-        gen3 = _stream_assistant_response(
-            db_manager=db_manager,
-            llm_service=llm_service,
-            conversation_id=conv3,
-            user_message_id="u-deleted",
-            chat_history=[ChatMessage(role="user", content="Bonjour")],
-            system_prompt="Help",
-            requested_model="auto",
-            should_auto_title=False,
-            first_user_prompt="Bonjour",
+        gen3 = stream_assistant_response(
+            AssistantStreamContext(
+                db_manager=db_manager,
+                llm_service=llm_service,
+                conversation_id=conv3,
+                user_message_id="u-deleted",
+                chat_history=[ChatMessage(role="user", content="Bonjour")],
+                system_prompt="Help",
+                requested_model="auto",
+                should_auto_title=False,
+                first_user_prompt="Bonjour",
+            )
         )
         await anext(gen3)
         await anext(gen3)

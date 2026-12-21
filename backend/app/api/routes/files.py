@@ -6,8 +6,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFil
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import enforce_rate_limit, get_client_id, get_db, get_file_processor
-from app.core.session import CLIENT_ID_HEADER
+from app.api.deps import enforce_rate_limit, get_db, get_file_processor
+from app.core.session import CLIENT_ID_HEADER, resolve_client_id
 from app.db.models import Attachment
 from app.schemas.api import AttachmentResponse, AttachmentTextResponse
 from app.services.file_processor import ALLOWED_MIME_TYPES, FileProcessor
@@ -62,7 +62,7 @@ async def _get_owned_attachment(
 )
 async def upload_file(
     file: UploadFile = File(...),
-    client_id: str = Depends(get_client_id),
+    client_id: str = Depends(resolve_client_id),
     db: AsyncSession = Depends(get_db),
     file_processor: FileProcessor = Depends(get_file_processor),
 ) -> AttachmentResponse:
@@ -96,7 +96,7 @@ async def upload_file(
 async def get_attachment_content(
     attachment_id: str,
     response: Response,
-    client_id: str = Depends(get_client_id),
+    client_id: str = Depends(resolve_client_id),
     db: AsyncSession = Depends(get_db),
     file_processor: FileProcessor = Depends(get_file_processor),
 ) -> Response:
@@ -134,7 +134,7 @@ async def get_attachment_content(
 async def get_attachment_text(
     attachment_id: str,
     response: Response,
-    client_id: str = Depends(get_client_id),
+    client_id: str = Depends(resolve_client_id),
     db: AsyncSession = Depends(get_db),
     file_processor: FileProcessor = Depends(get_file_processor),
 ) -> AttachmentTextResponse:

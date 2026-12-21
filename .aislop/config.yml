@@ -1,0 +1,5 @@
+version: 1
+ci:
+  failBelow: 95
+telemetry:
+  enabled: false

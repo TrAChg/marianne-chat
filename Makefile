@@ -8,7 +8,7 @@ help:
 	@echo "  make dev-backend   Run FastAPI backend with reload on http://127.0.0.1:8000"
 	@echo "  make dev-frontend  Run Vite frontend dev server on http://localhost:5173"
 	@echo "  make test          Run backend pytest and frontend Vitest suites"
-	@echo "  make lint          Run ruff, TypeScript typecheck, and ESLint"
+	@echo "  make lint          Run ruff, mypy, TypeScript typecheck, and ESLint"
 	@echo "  make docker-up     Build and start the full stack with Docker Compose"
 
 install:
@@ -26,7 +26,7 @@ test:
 	cd frontend && npm run test
 
 lint:
-	cd backend && $(UV) run --extra dev --frozen ruff check .
+	cd backend && $(UV) run --extra dev --frozen ruff format --check . && $(UV) run --extra dev --frozen ruff check . && $(UV) run --extra dev --frozen mypy app
 	cd frontend && npm run typecheck && npm run lint
 
 docker-up:

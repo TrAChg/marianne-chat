@@ -104,15 +104,15 @@ def _build_model_contents(
         if role == "user" and not supports_system_instruction and not system_prefix_injected:
             if system_prompt:
                 parts.append(
-                    types.Part.from_text(
-                        text=f"Instructions système:\n{system_prompt}\n\n---\n"
-                    )
+                    types.Part.from_text(text=f"Instructions système:\n{system_prompt}\n\n---\n")
                 )
             system_prefix_injected = True
 
         for att in msg.attachments:
-            if supports_multimodal and att.data and (
-                att.mime_type.startswith("image/") or att.mime_type == "application/pdf"
+            if (
+                supports_multimodal
+                and att.data
+                and (att.mime_type.startswith("image/") or att.mime_type == "application/pdf")
             ):
                 parts.append(types.Part.from_text(text=f"[Pièce jointe: {att.filename}]"))
                 parts.append(types.Part.from_bytes(data=att.data, mime_type=att.mime_type))
@@ -212,6 +212,61 @@ class LLMService:
         except StopAsyncIteration:
             return None
 
+    async def _await_first_chunk(self, iterator: AsyncIterator[str], model_id: str) -> str:
+        while True:
+            chunk = await self._pull_next_chunk(
+                iterator, self.settings.LLM_FIRST_TOKEN_TIMEOUT_SECONDS
+            )
+            if chunk is None:
+                raise LLMError(
+                    f"Model {model_id} returned an empty response.",
+                    code="empty_response",
+                    retryable=True,
+                )
+            if chunk:
+                return chunk
+
+    async def _iter_remaining_tokens(
+        self,
+        iterator: AsyncIterator[str],
+        model_id: str,
+        started_at: float,
+    ) -> AsyncIterator[StreamTokenEvent]:
+        while True:
+            elapsed = time.monotonic() - started_at
+            remaining = self.settings.LLM_REQUEST_TIMEOUT_SECONDS - elapsed
+            if remaining <= 0:
+                raise TimeoutError(f"Model {model_id} exceeded request timeout.")
+            chunk = await self._pull_next_chunk(iterator, remaining)
+            if chunk is None:
+                return
+            if chunk:
+                yield StreamTokenEvent(text=chunk)
+
+    @staticmethod
+    def _handle_stream_error(model_id: str, exc: Exception, emitted_any: bool) -> None:
+        if emitted_any:
+            logger.warning("Stream interrupted mid-response on %s: %s", model_id, exc)
+            raise LLMError(
+                "The model stream was interrupted before completion.",
+                code="stream_interrupted",
+                retryable=False,
+            ) from exc
+
+        if not _is_retryable_exception(exc):
+            if isinstance(exc, LLMError):
+                raise exc
+            raise LLMError(str(exc), code="upstream_error", retryable=False) from exc
+
+        logger.info("Falling back from %s due to %s", model_id, exc)
+
+    @staticmethod
+    async def _close_iterator(iterator: AsyncIterator[str]) -> None:
+        aclose = getattr(iterator, "aclose", None)
+        if callable(aclose):
+            with contextlib.suppress(Exception):
+                await aclose()
+
     async def stream_chat(
         self,
         messages: list[ChatMessage],
@@ -227,66 +282,27 @@ class LLMService:
             started_at = time.monotonic()
             iterator = self._raw_stream(model_id, messages, system_prompt).__aiter__()
             try:
-                first_chunk: str | None = None
-                while first_chunk is None:
-                    chunk = await self._pull_next_chunk(
-                        iterator, self.settings.LLM_FIRST_TOKEN_TIMEOUT_SECONDS
-                    )
-                    if chunk is None:
-                        break
-                    if chunk:
-                        first_chunk = chunk
-
-                if first_chunk is None:
-                    raise LLMError(
-                        f"Model {model_id} returned an empty response.",
-                        code="empty_response",
-                        retryable=True,
-                    )
-
-                fallback_from = primary_model if idx > 0 else None
+                first_chunk = await self._await_first_chunk(iterator, model_id)
                 yield StreamMetaEvent(
                     model_used=model_id,
                     requested_model=requested_model or "auto",
-                    fallback_from=fallback_from,
+                    fallback_from=primary_model if idx > 0 else None,
                 )
                 emitted_any = True
                 yield StreamTokenEvent(text=first_chunk)
 
-                while True:
-                    elapsed = time.monotonic() - started_at
-                    remaining = self.settings.LLM_REQUEST_TIMEOUT_SECONDS - elapsed
-                    if remaining <= 0:
-                        raise TimeoutError(f"Model {model_id} exceeded request timeout.")
-                    chunk = await self._pull_next_chunk(iterator, remaining)
-                    if chunk is None:
-                        return
-                    if chunk:
-                        yield StreamTokenEvent(text=chunk)
+                async for token_event in self._iter_remaining_tokens(
+                    iterator, model_id, started_at
+                ):
+                    yield token_event
+                return
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 last_error = exc
-                if emitted_any:
-                    logger.warning("Stream interrupted mid-response on %s: %s", model_id, exc)
-                    raise LLMError(
-                        "The model stream was interrupted before completion.",
-                        code="stream_interrupted",
-                        retryable=False,
-                    ) from exc
-
-                if not _is_retryable_exception(exc):
-                    if isinstance(exc, LLMError):
-                        raise
-                    raise LLMError(str(exc), code="upstream_error", retryable=False) from exc
-
-                logger.info("Falling back from %s due to %s", model_id, exc)
-                continue
+                self._handle_stream_error(model_id, exc, emitted_any)
             finally:
-                aclose = getattr(iterator, "aclose", None)
-                if callable(aclose):
-                    with contextlib.suppress(Exception):
-                        await aclose()
+                await self._close_iterator(iterator)
 
         reason = str(last_error) if last_error else "All fallback models failed."
         raise LLMUnavailableError(
@@ -313,7 +329,8 @@ class LLMService:
                     timeout=8.0,
                 )
                 return _sanitize_generated_title(raw_title, user_prompt)
-            except Exception:
+            except Exception as exc:
+                logger.debug("Title generation failed on %s: %s", model_id, exc)
                 continue
 
         return fallback

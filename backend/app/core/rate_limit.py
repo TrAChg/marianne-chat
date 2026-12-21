@@ -81,74 +81,87 @@ class SlidingWindowRateLimiter:
             else:
                 break
 
+    def _get_pruned_bucket(
+        self,
+        buckets: dict[str, deque[float]],
+        key: str,
+        cutoff: float,
+    ) -> deque[float] | None:
+        bucket = buckets.get(key)
+        if bucket is None:
+            return None
+        self._prune(bucket, cutoff)
+        if not bucket:
+            del buckets[key]
+            return None
+        return bucket
+
+    @staticmethod
+    def _compute_retry_after(
+        bucket: deque[float] | None,
+        window_seconds: float,
+        now: float,
+    ) -> int:
+        if not bucket:
+            return int(window_seconds)
+        return max(1, math.ceil(window_seconds - (now - bucket[0])))
+
+    def _evict_for_capacity(self, key: str) -> None:
+        if key in self._day_buckets:
+            return
+        while len(self._day_buckets) >= self.max_tracked_keys:
+            evicted_key = next(iter(self._day_buckets))
+            del self._day_buckets[evicted_key]
+            self._minute_buckets.pop(evicted_key, None)
+
+    @staticmethod
+    def _record_hit(
+        buckets: dict[str, deque[float]],
+        key: str,
+        bucket: deque[float] | None,
+        now: float,
+    ) -> deque[float]:
+        if bucket is None:
+            bucket = deque()
+        else:
+            del buckets[key]
+        bucket.append(now)
+        buckets[key] = bucket
+        return bucket
+
     def check(self, key: str) -> RateLimitDecision:
         now = self._clock()
         self._evict_expired(now)
 
-        minute_bucket = self._minute_buckets.get(key)
-        if minute_bucket is not None:
-            self._prune(minute_bucket, now - MINUTE_WINDOW_SECONDS)
-            if not minute_bucket:
-                del self._minute_buckets[key]
-                minute_bucket = None
-
-        day_bucket = self._day_buckets.get(key)
-        if day_bucket is not None:
-            self._prune(day_bucket, now - DAY_WINDOW_SECONDS)
-            if not day_bucket:
-                del self._day_buckets[key]
-                day_bucket = None
+        minute_bucket = self._get_pruned_bucket(
+            self._minute_buckets, key, now - MINUTE_WINDOW_SECONDS
+        )
+        day_bucket = self._get_pruned_bucket(self._day_buckets, key, now - DAY_WINDOW_SECONDS)
 
         minute_count = len(minute_bucket) if minute_bucket is not None else 0
         day_count = len(day_bucket) if day_bucket is not None else 0
 
         if minute_count >= self.per_minute:
-            retry_after = (
-                max(1, math.ceil(MINUTE_WINDOW_SECONDS - (now - minute_bucket[0])))
-                if minute_bucket
-                else int(MINUTE_WINDOW_SECONDS)
-            )
             return RateLimitDecision(
                 allowed=False,
-                retry_after=retry_after,
+                retry_after=self._compute_retry_after(minute_bucket, MINUTE_WINDOW_SECONDS, now),
                 limit_type="minute",
                 remaining_minute=0,
                 remaining_day=max(0, self.per_day - day_count),
             )
 
         if day_count >= self.per_day:
-            retry_after = (
-                max(1, math.ceil(DAY_WINDOW_SECONDS - (now - day_bucket[0])))
-                if day_bucket
-                else int(DAY_WINDOW_SECONDS)
-            )
             return RateLimitDecision(
                 allowed=False,
-                retry_after=retry_after,
+                retry_after=self._compute_retry_after(day_bucket, DAY_WINDOW_SECONDS, now),
                 limit_type="day",
                 remaining_minute=max(0, self.per_minute - minute_count),
                 remaining_day=0,
             )
 
-        if key not in self._day_buckets:
-            while len(self._day_buckets) >= self.max_tracked_keys:
-                evicted_key = next(iter(self._day_buckets))
-                del self._day_buckets[evicted_key]
-                self._minute_buckets.pop(evicted_key, None)
-
-        if minute_bucket is None:
-            minute_bucket = deque()
-        else:
-            del self._minute_buckets[key]
-        minute_bucket.append(now)
-        self._minute_buckets[key] = minute_bucket
-
-        if day_bucket is None:
-            day_bucket = deque()
-        else:
-            del self._day_buckets[key]
-        day_bucket.append(now)
-        self._day_buckets[key] = day_bucket
+        self._evict_for_capacity(key)
+        minute_bucket = self._record_hit(self._minute_buckets, key, minute_bucket, now)
+        day_bucket = self._record_hit(self._day_buckets, key, day_bucket, now)
 
         return RateLimitDecision(
             allowed=True,

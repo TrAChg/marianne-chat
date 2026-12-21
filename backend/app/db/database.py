@@ -32,9 +32,7 @@ class DatabaseManager:
         engine_kwargs: dict[str, Any] = {"future": True}
         is_sqlite = database_url.startswith("sqlite")
         is_file_backed = (
-            is_sqlite
-            and ":memory:" not in database_url
-            and "mode=memory" not in database_url
+            is_sqlite and ":memory:" not in database_url and "mode=memory" not in database_url
         )
         if is_sqlite:
             engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 5.0}
