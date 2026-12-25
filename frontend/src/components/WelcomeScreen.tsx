@@ -1,5 +1,3 @@
-import { BookOpen } from "lucide-react";
-
 interface StarterPrompt {
   title: string;
   subtitle: string;
@@ -36,18 +34,9 @@ const STARTER_PROMPTS: StarterPrompt[] = [
 interface WelcomeScreenProps {
   disabled?: boolean;
   onSelectPrompt: (prompt: string) => void;
-  showDemoRagAction?: boolean;
-  isLoadingDemoRag?: boolean;
-  onTryDemoRag?: () => void;
 }
 
-export function WelcomeScreen({
-  disabled = false,
-  onSelectPrompt,
-  showDemoRagAction = false,
-  isLoadingDemoRag = false,
-  onTryDemoRag,
-}: WelcomeScreenProps) {
+export function WelcomeScreen({ disabled = false, onSelectPrompt }: WelcomeScreenProps) {
   return (
     <section
       aria-label="Accueil Marianne Chat"
@@ -80,30 +69,6 @@ export function WelcomeScreen({
           </button>
         ))}
       </div>
-
-      {showDemoRagAction && onTryDemoRag && (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[2px] bg-[var(--mc-surface)] px-4 py-3">
-          <div className="min-w-0">
-            <span className="block text-xs font-bold text-[var(--mc-ink-strong)]">
-              Recherche documentaire (RAG Hybride)
-            </span>
-            <span className="block text-xs text-[var(--mc-ink-muted)]">
-              Chargez le guide démo en un clic pour tester les citations vérifiables.
-            </span>
-          </div>
-          <button
-            type="button"
-            disabled={disabled || isLoadingDemoRag}
-            onClick={onTryDemoRag}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-[2px] bg-[var(--mc-action-bg)] px-3 py-1.5 text-xs font-medium text-[var(--mc-action-ink)] hover:bg-[var(--mc-action-hover)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
-          >
-            <BookOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              {isLoadingDemoRag ? "Chargement du guide…" : "Tester le RAG avec le guide démo"}
-            </span>
-          </button>
-        </div>
-      )}
     </section>
   );
 }

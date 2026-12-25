@@ -8,6 +8,7 @@ export interface KnowledgeBasePanelProps {
   isLoading: boolean;
   isUploading: boolean;
   isLoadingDemo: boolean;
+  deletingIds?: string[];
   error: string | null;
   disabled?: boolean;
   onUploadDocument: (file: File) => void;
@@ -22,6 +23,7 @@ export function KnowledgeBasePanel({
   isLoading,
   isUploading,
   isLoadingDemo,
+  deletingIds = [],
   error,
   disabled = false,
   onUploadDocument,
@@ -142,42 +144,46 @@ export function KnowledgeBasePanel({
             </div>
           ) : (
             <ul className="max-h-40 space-y-1 overflow-y-auto list-none m-0 p-0">
-              {documents.map((doc) => (
-                <li
-                  key={doc.id}
-                  className="group flex items-center gap-1 rounded-[2px] bg-[var(--mc-surface)] px-2 py-1.5 transition-colors hover:bg-[var(--mc-surface-strong)]"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onPreviewDocument(knowledgeDocumentToAttachment(doc))}
-                    title={`Aperçu de ${doc.filename}`}
-                    className="flex min-w-0 flex-1 items-start gap-2 text-left cursor-pointer"
+              {documents.map((doc) => {
+                const isDeleting = deletingIds.includes(doc.id);
+                return (
+                  <li
+                    key={doc.id}
+                    className="group flex items-center gap-1 rounded-[2px] bg-[var(--mc-surface)] px-2 py-1.5 transition-colors hover:bg-[var(--mc-surface-strong)]"
                   >
-                    <FileText
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--mc-ink-muted)]"
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-xs font-medium text-[var(--mc-ink)]">
-                        {doc.filename}
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => onPreviewDocument(knowledgeDocumentToAttachment(doc))}
+                      title={`Aperçu de ${doc.filename}`}
+                      className="flex min-w-0 flex-1 items-start gap-2 text-left disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <FileText
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--mc-ink-muted)]"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-medium text-[var(--mc-ink)]">
+                          {doc.filename}
+                        </span>
+                        <span className="block font-mono text-[10px] text-[var(--mc-ink-muted)]">
+                          {doc.chunk_count} {doc.chunk_count === 1 ? "bloc" : "blocs"} ·{" "}
+                          {formatEmbeddingStatus(doc.embedding_status)}
+                        </span>
                       </span>
-                      <span className="block font-mono text-[10px] text-[var(--mc-ink-muted)]">
-                        {doc.chunk_count} {doc.chunk_count === 1 ? "bloc" : "blocs"} ·{" "}
-                        {formatEmbeddingStatus(doc.embedding_status)}
-                      </span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={disabled}
-                    onClick={() => onRemoveDocument(doc.id)}
-                    aria-label={`Supprimer ${doc.filename}`}
-                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-active)] hover:text-[var(--mc-ink-strong)] disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    <Trash2 className="h-3 w-3" aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled || isDeleting}
+                      onClick={() => onRemoveDocument(doc.id)}
+                      aria-label={`Supprimer ${doc.filename}`}
+                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-active)] hover:text-[var(--mc-ink-strong)] disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

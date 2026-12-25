@@ -10,7 +10,9 @@ export function inferMimeTypeFromFilename(filename: string): string {
 }
 
 export function formatEmbeddingStatus(status: string): string {
-  return status === "indexed" ? "Hybride" : "BM25";
+  if (status === "indexed") return "Hybride";
+  if (status === "bm25_only") return "BM25";
+  return "Non indexé";
 }
 
 export function formatRetrievalMode(mode: string): string {
@@ -31,7 +33,7 @@ export function knowledgeDocumentToAttachment(doc: KnowledgeDocument): Attachmen
     mime_type: doc.mime_type,
     size_bytes: doc.size_bytes,
     is_image: false,
-    has_extracted_text: true,
+    has_extracted_text: doc.chunk_count > 0 || doc.embedding_status !== "none",
     is_knowledge_base: true,
     chunk_count: doc.chunk_count,
     embedding_status: doc.embedding_status,

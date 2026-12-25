@@ -48,13 +48,21 @@ export function useKnowledgeBase({
   const [isLoading, setIsLoading] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isLoadingDemo, setIsLoadingDemo] = useState(false);
+  const [deletingIds, setDeletingIds] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [useRag, setUseRagState] = useState<boolean>(() => readInitialUseRag());
 
   const loadSeqRef = useRef(0);
   const isWakingRef = useRef(isWakingBackend);
   isWakingRef.current = isWakingBackend;
+  const isUploadingRef = useRef(false);
   const isLoadingDemoRef = useRef(false);
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+
+  const invalidatePendingRefresh = useCallback(() => {
+    loadSeqRef.current += 1;
+    setIsLoading(false);
+  }, []);
 
   const setUseRag = useCallback((next: boolean) => {
     setUseRagState(next);
@@ -92,21 +100,27 @@ export function useKnowledgeBase({
     return () => controller.abort();
   }, [isBackendReady, isWakingBackend, refreshDocuments]);
 
-  const uploadDocument = useCallback(async (file: File): Promise<KnowledgeDocument | null> => {
-    setIsUploading(true);
-    setError(null);
-    try {
-      const uploaded = await uploadKnowledgeDocument(file);
-      loadSeqRef.current += 1;
-      setDocuments((prev) => upsertKnowledgeDocument(prev, uploaded));
-      return uploaded;
-    } catch (err) {
-      setError(formatApiError(err, "Échec du téléversement dans la base documentaire."));
-      return null;
-    } finally {
-      setIsUploading(false);
-    }
-  }, []);
+  const uploadDocument = useCallback(
+    async (file: File): Promise<KnowledgeDocument | null> => {
+      if (isUploadingRef.current) return null;
+      isUploadingRef.current = true;
+      setIsUploading(true);
+      setError(null);
+      try {
+        const uploaded = await uploadKnowledgeDocument(file);
+        invalidatePendingRefresh();
+        setDocuments((prev) => upsertKnowledgeDocument(prev, uploaded));
+        return uploaded;
+      } catch (err) {
+        setError(formatApiError(err, "Échec du téléversement dans la base documentaire."));
+        return null;
+      } finally {
+        isUploadingRef.current = false;
+        setIsUploading(false);
+      }
+    },
+    [invalidatePendingRefresh]
+  );
 
   const loadDemoDocument = useCallback(async (): Promise<KnowledgeDocument | null> => {
     if (isLoadingDemoRef.current) return null;
@@ -115,7 +129,7 @@ export function useKnowledgeBase({
     setError(null);
     try {
       const demoDoc = await loadDemoKnowledgeDocument();
-      loadSeqRef.current += 1;
+      invalidatePendingRefresh();
       setDocuments((prev) => upsertKnowledgeDocument(prev, demoDoc));
       return demoDoc;
     } catch (err) {
@@ -125,18 +139,27 @@ export function useKnowledgeBase({
       isLoadingDemoRef.current = false;
       setIsLoadingDemo(false);
     }
-  }, []);
+  }, [invalidatePendingRefresh]);
 
-  const removeDocument = useCallback(async (id: string): Promise<void> => {
-    setError(null);
-    try {
-      await deleteKnowledgeDocument(id);
-      loadSeqRef.current += 1;
-      setDocuments((prev) => prev.filter((item) => item.id !== id));
-    } catch (err) {
-      setError(formatApiError(err, "Impossible de supprimer le document."));
-    }
-  }, []);
+  const removeDocument = useCallback(
+    async (id: string): Promise<void> => {
+      if (deletingIdsRef.current.has(id)) return;
+      deletingIdsRef.current.add(id);
+      setDeletingIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+      setError(null);
+      try {
+        await deleteKnowledgeDocument(id);
+        invalidatePendingRefresh();
+        setDocuments((prev) => prev.filter((item) => item.id !== id));
+      } catch (err) {
+        setError(formatApiError(err, "Impossible de supprimer le document."));
+      } finally {
+        deletingIdsRef.current.delete(id);
+        setDeletingIds((prev) => prev.filter((itemId) => itemId !== id));
+      }
+    },
+    [invalidatePendingRefresh]
+  );
 
   const dismissError = useCallback(() => setError(null), []);
 
@@ -145,6 +168,7 @@ export function useKnowledgeBase({
     isLoading,
     isUploading,
     isLoadingDemo,
+    deletingIds,
     error,
     useRag,
     setUseRag,

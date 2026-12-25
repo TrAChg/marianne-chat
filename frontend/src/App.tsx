@@ -14,9 +14,6 @@ import { downloadConversationMarkdown } from "./lib/exportConversation";
 import { knowledgeDocumentToAttachment, sourceToAttachment } from "./lib/knowledge";
 import type { AttachmentItem, RetrievedSource } from "./types/chat";
 
-const DEMO_RAG_PROMPT =
-  "Résume le moteur RAG hybride et la chaîne de secours multi-modèles de Marianne Chat en citant tes sources.";
-
 interface KeyboardShortcutOptions {
   isSidebarOpen: boolean;
   isPromptDrawerOpen: boolean;
@@ -213,6 +210,7 @@ function buildKnowledgeBaseProps(
     isLoading: knowledge.isLoading,
     isUploading: knowledge.isUploading,
     isLoadingDemo: knowledge.isLoadingDemo,
+    deletingIds: knowledge.deletingIds,
     error: knowledge.error,
     disabled: isWakingBackend,
     onUploadDocument: (file) => {
@@ -231,22 +229,20 @@ function buildKnowledgeBaseProps(
 
 interface ChatCanvasProps {
   session: ReturnType<typeof useChatSession>;
-  knowledge: ReturnType<typeof useKnowledgeBase>;
+  useRag: boolean;
   conversationTitle: string;
   activePersonaName?: string;
   hasExportableMessages: boolean;
-  onTryDemoRag: () => void;
   onPreviewAttachment: (attachment: AttachmentItem) => void;
   onOpenSource: (source: RetrievedSource) => void;
 }
 
 function ChatCanvas({
   session,
-  knowledge,
+  useRag,
   conversationTitle,
   activePersonaName,
   hasExportableMessages,
-  onTryDemoRag,
   onPreviewAttachment,
   onOpenSource,
 }: ChatCanvasProps) {
@@ -264,11 +260,8 @@ function ChatCanvas({
         <WelcomeScreen
           disabled={session.isWakingBackend}
           onSelectPrompt={(prompt) => {
-            void session.sendMessage(prompt, { useRag: knowledge.useRag });
+            void session.sendMessage(prompt, { useRag });
           }}
-          showDemoRagAction={knowledge.documents.length === 0}
-          isLoadingDemoRag={knowledge.isLoadingDemo}
-          onTryDemoRag={onTryDemoRag}
         />
       ) : (
         <MessageList
@@ -278,11 +271,11 @@ function ChatCanvas({
             void session.sendMessage(newContent, {
               replaceMessageId: messageId,
               attachmentsOverride: attachments,
-              useRag: knowledge.useRag,
+              useRag,
             });
           }}
           onRegenerateAssistant={(messageId) => {
-            void session.regenerateReply(messageId, { useRag: knowledge.useRag });
+            void session.regenerateReply(messageId, { useRag });
           }}
           onPreviewAttachment={onPreviewAttachment}
           onOpenSource={onOpenSource}
@@ -337,15 +330,6 @@ export function App() {
       ...session.messages.flatMap((m) => m.attachments),
     ];
     setPreviewAttachment(sourceToAttachment(source, knownAttachments));
-  };
-
-  const handleTryDemoRag = async () => {
-    const doc = await knowledge.loadDemoDocument();
-    if (!doc) return;
-    if (!knowledge.useRag) {
-      knowledge.setUseRag(true);
-    }
-    void session.sendMessage(DEMO_RAG_PROMPT, { useRag: true });
   };
 
   return (
@@ -432,13 +416,10 @@ export function App() {
 
         <ChatCanvas
           session={session}
-          knowledge={knowledge}
+          useRag={knowledge.useRag}
           conversationTitle={conversationTitle}
           activePersonaName={activePersona?.name}
           hasExportableMessages={hasExportableMessages}
-          onTryDemoRag={() => {
-            void handleTryDemoRag();
-          }}
           onPreviewAttachment={setPreviewAttachment}
           onOpenSource={handleOpenSource}
         />

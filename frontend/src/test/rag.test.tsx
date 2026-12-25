@@ -1,10 +1,15 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import { useKnowledgeBase } from "../hooks/useKnowledgeBase";
 import { resetClientIdCache } from "../lib/clientId";
 import { buildConversationMarkdown } from "../lib/exportConversation";
-import { RAG_STORAGE_KEY } from "../lib/knowledge";
+import {
+  formatEmbeddingStatus,
+  knowledgeDocumentToAttachment,
+  RAG_STORAGE_KEY,
+} from "../lib/knowledge";
 import type { KnowledgeDocument, ModelsCatalog, Persona, RetrievedSource } from "../types/chat";
 
 function createSseStream(chunks: string[]): ReadableStream<Uint8Array> {
@@ -374,62 +379,156 @@ describe("Hybrid RAG Knowledge Base, toggle, and clickable source citations", ()
     );
   });
 
-  it("loads the demo document and starts a RAG chat from the WelcomeScreen quickstart button", async () => {
+  it("clears loading when a demo load supersedes an in-flight initial knowledge fetch and returns to empty state after deletion", async () => {
     const user = userEvent.setup();
-    const sentPayloads: Array<Record<string, unknown>> = [];
-    const nowIso = "2026-06-15T12:00:00.000Z";
+    let resolveInitialFetch!: (res: Response) => void;
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       const base = handleBaseRoutes(url);
       if (base) return base;
-      if (url.endsWith("/api/knowledge") && (!init?.method || init.method === "GET")) {
+      if (url.endsWith("/api/conversations")) {
         return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/knowledge") && (!init?.method || init.method === "GET")) {
+        return await new Promise<Response>((resolve) => {
+          resolveInitialFetch = resolve;
+        });
       }
       if (url.endsWith("/api/knowledge/demo") && init?.method === "POST") {
         return new Response(JSON.stringify(DEMO_DOC), { status: 201 });
       }
-      if (url.endsWith("/api/conversations") && (!init?.method || init.method === "GET")) {
-        return new Response(JSON.stringify([]), { status: 200 });
-      }
-      if (url.endsWith("/api/conversations") && init?.method === "POST") {
-        return new Response(
-          JSON.stringify({
-            id: "conv-demo-quick",
-            title: "Nouvelle conversation",
-            persona_id: "general",
-            system_prompt: null,
-            model_id: "auto",
-            created_at: nowIso,
-            updated_at: nowIso,
-          }),
-          { status: 201 }
-        );
-      }
-      if (url.endsWith("/api/conversations/conv-demo-quick/messages/stream")) {
-        sentPayloads.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-        return new Response(
-          createSseStream([
-            'event: meta\ndata: {"conversation_id":"conv-demo-quick","user_message_id":"u-q","assistant_message_id":"a-q","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
-            `event: sources\ndata: ${JSON.stringify({ sources: [SAMPLE_SOURCES[0]] })}\n\n`,
-            'event: token\ndata: {"text":"Synthèse du guide démo [1]."}\n\n',
-            'event: done\ndata: {"conversation_id":"conv-demo-quick","message_id":"a-q","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n',
-          ]),
-          { status: 200, headers: { "Content-Type": "text/event-stream" } }
-        );
+      if (url.endsWith(`/api/knowledge/${DEMO_DOC.id}`) && init?.method === "DELETE") {
+        return new Response(null, { status: 204 });
       }
       return new Response("Not Found", { status: 404 });
     });
 
     render(<App />);
 
-    await user.click(await screen.findByRole("button", { name: /Tester le RAG avec le guide démo/i }));
+    expect(await screen.findByText("Chargement…")).toBeInTheDocument();
 
-    expect(await screen.findByText("Synthèse du guide démo [1].")).toBeInTheDocument();
-    expect(screen.getByTestId("kb-doc-count")).toHaveTextContent("1");
-    expect(sentPayloads[0]?.use_rag).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Document démo" }));
+    expect(await screen.findByText("Guide_Marianne_Chat_Demo.md")).toBeInTheDocument();
+
+    resolveInitialFetch(new Response(JSON.stringify([]), { status: 200 }));
+
+    await user.click(screen.getByRole("button", { name: "Supprimer Guide_Marianne_Chat_Demo.md" }));
+    expect(await screen.findByRole("button", { name: /Charger un document de démo/i })).toBeInTheDocument();
+    expect(screen.queryByText("Chargement…")).not.toBeInTheDocument();
+  });
+
+  it("distinguishes unindexed documents from BM25 and Hybrid documents in badges and attachment conversion", async () => {
+    const unindexedDoc: KnowledgeDocument = {
+      id: "kb-scan-1",
+      filename: "Scan_Sans_Texte.pdf",
+      mime_type: "application/pdf",
+      size_bytes: 20480,
+      chunk_count: 0,
+      embedding_status: "none",
+      created_at: "2026-06-15T10:15:00.000Z",
+    };
+
+    expect(formatEmbeddingStatus("indexed")).toBe("Hybride");
+    expect(formatEmbeddingStatus("bm25_only")).toBe("BM25");
+    expect(formatEmbeddingStatus("none")).toBe("Non indexé");
+    expect(knowledgeDocumentToAttachment(unindexedDoc).has_extracted_text).toBe(false);
+    expect(knowledgeDocumentToAttachment(UPLOADED_DOC).has_extracted_text).toBe(true);
+    expect(knowledgeDocumentToAttachment(DEMO_DOC).has_extracted_text).toBe(true);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const base = handleBaseRoutes(url);
+      if (base) return base;
+      if (url.endsWith("/api/conversations")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/knowledge")) {
+        return new Response(JSON.stringify([unindexedDoc, UPLOADED_DOC, DEMO_DOC]), {
+          status: 200,
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText("Scan_Sans_Texte.pdf")).toBeInTheDocument();
+    expect(screen.getByText("0 blocs · Non indexé")).toBeInTheDocument();
+    expect(screen.getByText("3 blocs · BM25")).toBeInTheDocument();
+    expect(screen.getByText("5 blocs · Hybride")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /\[1\].*Guide_Marianne_Chat_Demo\.md.*p\. 2/i })
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: /Tester le RAG avec le guide démo/i })
+    ).not.toBeInTheDocument();
+  });
+
+  it("prevents duplicate concurrent delete and upload requests for knowledge base documents", async () => {
+    const user = userEvent.setup();
+    let deleteCalls = 0;
+    let uploadCalls = 0;
+    let resolveDelete!: (res: Response) => void;
+    let resolveUpload!: (res: Response) => void;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const base = handleBaseRoutes(url);
+      if (base) return base;
+      if (url.endsWith("/api/conversations")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/knowledge") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([UPLOADED_DOC]), { status: 200 });
+      }
+      if (url.endsWith(`/api/knowledge/${UPLOADED_DOC.id}`) && init?.method === "DELETE") {
+        deleteCalls += 1;
+        if (deleteCalls > 1) {
+          return new Response(JSON.stringify({ detail: "Knowledge Base document not found." }), {
+            status: 404,
+          });
+        }
+        return await new Promise<Response>((resolve) => {
+          resolveDelete = resolve;
+        });
+      }
+      if (url.endsWith("/api/knowledge/upload") && init?.method === "POST") {
+        uploadCalls += 1;
+        return await new Promise<Response>((resolve) => {
+          resolveUpload = resolve;
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    render(<App />);
+
+    const deleteButton = await screen.findByRole("button", {
+      name: "Supprimer Circulaire_Budget.pdf",
+    });
+    await user.click(deleteButton);
+    expect(deleteButton).toBeDisabled();
+    fireEvent.click(deleteButton);
+    expect(deleteCalls).toBe(1);
+
+    resolveDelete(new Response(null, { status: 204 }));
+    await waitFor(() => {
+      expect(screen.queryByText("Circulaire_Budget.pdf")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    const { result } = renderHook(() => useKnowledgeBase({ isBackendReady: false }));
+    const sampleFile = new File(["hello"], "note.txt", { type: "text/plain" });
+    let firstUpload!: Promise<KnowledgeDocument | null>;
+    let secondUpload!: Promise<KnowledgeDocument | null>;
+    await act(async () => {
+      firstUpload = result.current.uploadDocument(sampleFile);
+      secondUpload = result.current.uploadDocument(sampleFile);
+    });
+    expect(uploadCalls).toBe(1);
+    expect(await secondUpload).toBeNull();
+
+    await act(async () => {
+      resolveUpload(new Response(JSON.stringify(UPLOADED_DOC), { status: 201 }));
+      expect(await firstUpload).toEqual(UPLOADED_DOC);
+    });
   });
 });

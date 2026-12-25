@@ -13,7 +13,6 @@ export interface UseChatStreamingParams {
   selectedModelId: string;
   selectedPersonaId: string;
   customSystemPrompt: string;
-  useRag: boolean;
   pendingAttachments: AttachmentItem[];
   messagesRef: MutableRefObject<ChatMessage[]>;
   fallbackNoticeRef: MutableRefObject<FallbackNotice | null>;
@@ -202,7 +201,7 @@ async function performSendMessage(
             persona_id: params.selectedPersonaId,
             system_prompt: params.customSystemPrompt.trim() || null,
             replace_message_id: options?.replaceMessageId ?? null,
-            use_rag: options?.useRag ?? params.useRag,
+            use_rag: options?.useRag ?? true,
           },
           handlers,
           controller.signal
@@ -267,7 +266,7 @@ async function performRegenerateReply(
             model_id: params.selectedModelId,
             persona_id: params.selectedPersonaId,
             system_prompt: params.customSystemPrompt.trim() || null,
-            use_rag: options?.useRag ?? params.useRag,
+            use_rag: options?.useRag ?? true,
           },
           handlers,
           controller.signal
