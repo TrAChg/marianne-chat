@@ -20,7 +20,7 @@ Marianne Chat follows a strict editorial monochrome discipline inspired by the F
 
 ## Architecture Overview
 
-See [docs/architecture.md](docs/architecture.md) for the full system architecture diagram, security model (zero-auth session isolation, trusted-proxy IP rate limiting, security headers), and free-tier deployment checklist.
+See [docs/architecture.md](docs/architecture.md) for the full system architecture diagram, Hybrid RAG pipeline, security model (zero-auth session isolation, trusted-proxy IP rate limiting, security headers), and free-tier deployment checklist.
 
 ```
 marianne-chat/
@@ -28,13 +28,13 @@ marianne-chat/
 ├── .github/workflows/ci.yml     # GitHub Actions CI (backend uv/ruff/mypy/pytest, frontend checks/build, aislop gate)
 ├── backend/                     # Python 3.12+, uv, FastAPI, SQLAlchemy 2.0 async + aiosqlite
 │   ├── app/
-│   │   ├── api/routes/          # REST + SSE endpoints (meta, conversations, files, chat)
+│   │   ├── api/routes/          # REST + SSE endpoints (meta, conversations, files, knowledge, chat)
 │   │   ├── core/                # Config, personas, sliding-window IP rate limiter, visitor session
-│   │   ├── db/                  # Async SQLite engine & ORM models (conversations, messages, attachments)
+│   │   ├── db/                  # Async SQLite engine, startup migrations & ORM models (conversations, messages, attachments, document_chunks + FTS5)
 │   │   ├── schemas/             # Pydantic request/response contracts
-│   │   ├── services/            # Google GenAI streaming fallback client, SSE chat stream orchestration & file validator/extractor
+│   │   ├── services/            # Google GenAI streaming fallback client, SSE chat stream orchestration, file validator/extractor & Hybrid RAG services
 │   │   └── main.py              # FastAPI application factory, security headers middleware & lifespan
-│   ├── tests/                   # Offline pytest + httpx suite with mocked Gemini streaming client
+│   ├── tests/                   # Offline pytest + httpx suite with mocked Gemini streaming & embedding clients
 │   ├── Dockerfile               # Deterministic uv-backed non-root container with healthcheck
 │   ├── pyproject.toml
 │   └── uv.lock                  # Locked Python dependency graph
@@ -63,8 +63,9 @@ marianne-chat/
 - **1-Click Conversation Export & Monochrome Print/PDF**: Export conversations as Markdown (`.md`) files including metadata, attachments, and model/TTFT telemetry, or print/save clean multi-page monochrome PDFs (`@media print` forces light monochrome palette and hides interactive chrome).
 - **Graceful Free-Tier Cold-Start Recovery**: Displays an unobtrusive server wake-up indicator (`Réveil du serveur…`) with automatic `/api/health` retries (and manual retry fallback) instead of raw connection errors during free-tier backend spin-up.
 - **Multimodal & Document Q&A with Monochrome Preview**: Drag-and-drop or click upload for images (`PNG`, `JPEG`, `WEBP`) and documents (`PDF`, `TXT`, `MD`) with magic-byte validation, size caps, per-session inline previewing (image thumbnails, fullscreen monochrome lightbox, PDF/text viewer with download/open-in-new-tab and extracted-text fallback if ephemeral disk storage expires), native multimodal byte streaming for Gemini models, and automatic `pypdf` text extraction fallback when switching to text-only Gemma models.
+- **Hybrid RAG & Session Knowledge Base API**: Backend support for a session-scoped Knowledge Base (`/api/knowledge`, including a 1-click French demo document via `POST /api/knowledge/demo`) and automatic chunking/indexing of chat-attached `PDF`/`TXT`/`MD` files, combining SQLite FTS5 BM25 and `gemini-embedding-001` vectors via Reciprocal Rank Fusion (with automatic BM25 fallback on quota/API errors), per-request `use_rag` toggling, and grounded `[1]` `[2]` citations streamed via SSE `sources` events and persisted on messages (see [docs/architecture.md](docs/architecture.md)).
 - **Personas & Custom System Prompts**: Four built-in French/English personas (*Assistant Général*, *Ingénieur IA & Code*, *Rédaction Académique & Administrative*, *Analyse de Documents*) plus a per-conversation custom system prompt drawer.
-- **Zero-Account Multi-Visitor Separation**: Each browser generates a persistent anonymous UUID (`localStorage`, sent via `X-Client-ID` and mirrored to an `HttpOnly; SameSite=Lax` cookie); when neither `X-Client-ID` nor an existing session cookie is present (such as raw API clients), the backend generates a random UUID and persists it via an `HttpOnly; SameSite=Lax` cookie. Two visitors on the same office Wi-Fi never see each other's conversations, while a sliding-window IP rate limiter (with opt-in `TRUST_PROXY_HEADERS` / `TRUSTED_PROXY_HOPS` support for reverse proxies) protects free-tier quotas (`HTTP 429` + `Retry-After`).
+- **Zero-Account Multi-Visitor Separation**: Each browser generates a persistent anonymous UUID (`localStorage`, sent via `X-Client-ID` and mirrored to an `HttpOnly; SameSite=Lax` cookie); when neither `X-Client-ID` nor an existing session cookie is present (such as raw API clients), the backend generates a random UUID and persists it via an `HttpOnly; SameSite=Lax` cookie. Two visitors on the same office Wi-Fi never see each other's conversations, files, or knowledge base documents, while a sliding-window IP rate limiter (with opt-in `TRUST_PROXY_HEADERS` / `TRUSTED_PROXY_HOPS` support for reverse proxies) protects free-tier quotas (`HTTP 429` + `Retry-After`).
 
 ---
 

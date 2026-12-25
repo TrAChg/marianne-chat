@@ -20,11 +20,12 @@ flowchart LR
             MW["SecurityHeadersMiddleware + CORS"]
             Session["Zero-Auth Session<br/>X-Client-ID / HttpOnly Cookie"]
             RL["Sliding-Window IP Rate Limiter<br/>(Trusted Proxy Hops)"]
-            Routes["REST + SSE Endpoints<br/>/api/health, /api/models, /api/personas,<br/>/api/conversations, /api/files"]
+            Routes["REST + SSE Endpoints<br/>/api/health, /api/models, /api/personas,<br/>/api/conversations, /api/files, /api/knowledge"]
             Files["File Processor<br/>Magic-Byte Check + pypdf"]
+            RAG["Hybrid RAG Engine<br/>FTS5 BM25 + Embeddings + RRF"]
             LLM["LLM Fallback Client<br/>google-genai Async Streaming"]
         end
-        DB[("SQLite (aiosqlite)<br/>Conversations, Messages, Attachments")]
+        DB[("SQLite (aiosqlite)<br/>Conversations, Messages, Attachments,<br/>DocumentChunks + FTS5")]
     end
 
     subgraph GoogleAI["Google AI Studio Free Tier"]
@@ -32,6 +33,7 @@ flowchart LR
         M2["2. gemini-3.1-flash-lite<br/>(Multimodal Fallback)"]
         M3["3. gemma-4-31b-it<br/>(High-Quota Text Fallback)"]
         M4["4. gemma-4-26b-a4b-it<br/>(Lightweight Text Fallback)"]
+        EMB["gemini-embedding-001<br/>(768-dim, BM25 Fallback)"]
         M1 -. "429 / 5xx / timeout" .-> M2
         M2 -. "429 / 5xx / timeout" .-> M3
         M3 -. "429 / 5xx / timeout" .-> M4
@@ -43,7 +45,10 @@ flowchart LR
     Routes --- Session
     Routes --- RL
     Routes --- Files
+    Routes --- RAG
     Routes --> DB
+    RAG --> DB
+    RAG -- "Embeddings API" --> EMB
     Routes --> LLM
     LLM -- "Streaming API" --> M1
 ```
@@ -53,6 +58,7 @@ flowchart LR
 - **Deterministic Python Packaging (`uv`)**: Dependencies are locked in `backend/uv.lock` and installed identically across local development, GitHub Actions CI, and the `backend/Dockerfile` (`uv sync --frozen --no-dev`), eliminating drift between environments.
 - **Pure ASGI Security Headers**: `SecurityHeadersMiddleware` in `backend/app/main.py` operates directly on ASGI `http.response.start` messages instead of Starlette's `BaseHTTPMiddleware`, guaranteeing zero buffering overhead for `text/event-stream` SSE responses while attaching `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, and `Permissions-Policy` to every response (including errors and CORS preflights).
 - **Automatic Free-Tier Failover**: Before the first token is emitted, `LLMService` catches `429` quota exhaustion, `5xx` upstream errors, `404` model unavailability, and first-token timeouts, transparently stepping down the fallback chain (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite` -> `gemma-4-31b-it` -> `gemma-4-26b-a4b-it`). When falling back to text-only Gemma models, uploaded PDFs/documents are automatically supplied via `pypdf`-extracted text.
+- **Lightweight Hybrid RAG (`SQLite FTS5` + `gemini-embedding-001` + RRF)**: Both session-scoped Knowledge Base documents (`/api/knowledge`, including an idempotent 1-click French demo document at `POST /api/knowledge/demo`) and chat-attached `PDF`/`TXT`/`MD` files are split into page-aware chunks (`800` chars, `120` overlap, capped at `RAG_MAX_CHUNKS_PER_DOC=150`), indexed into SQLite FTS5 (`document_chunks_fts` with `unicode61 remove_diacritics 2`) for accent-insensitive BM25 search, and embedded with `gemini-embedding-001` (`768`-dim L2-normalized `float32` blobs via Python's stdlib `array('f')`, avoiding NumPy to stay within Render Free Tier's 512 MB RAM). At query time (controlled per request via `use_rag`, default `true`), dense cosine and BM25 rankings are fused with Reciprocal Rank Fusion (`1 / (60 + rank)`, top `RAG_TOP_K=5`), falling back automatically to `bm25_only` if the embedding API fails or is unconfigured. Retrieved sources are streamed via an SSE `sources` event, persisted in `messages.sources_json`, and used to omit raw payloads only for indexed chat attachments whose IDs appear in the retrieved sources (keeping images and unretrieved attachments intact).
 
 ---
 
@@ -64,7 +70,7 @@ Visitors can chat immediately with zero registration, while conversations remain
 
 1. The frontend generates a persistent anonymous client identifier stored in `localStorage` and sends it on every API request via the `X-Client-ID` header (validated against `^[a-zA-Z0-9_-]{8,64}$`).
 2. `resolve_client_id()` in `backend/app/core/session.py` mirrors a valid `X-Client-ID` into an `HttpOnly; SameSite=Lax` cookie (`marianne_client_id`). For raw API clients that send neither header nor cookie, the backend generates a UUIDv4 and persists it in the cookie.
-3. Every conversation, message, and attachment query — including inline preview and text endpoints (`GET /api/files/{attachment_id}/content` and `/text`) — is strictly scoped by `client_id` (returning `404` on mismatch), preventing two visitors behind the same NAT or office Wi-Fi from accessing each other's history or files. Attachment responses also set `Vary: X-Client-ID, Cookie` (with `Cache-Control: private, max-age=3600` on `/content`) so browser private caches never serve cached attachment responses after session credentials change.
+3. Every conversation, message, attachment, Knowledge Base document (`/api/knowledge`), and indexed RAG chunk (`document_chunks` and `document_chunks_fts`) — including inline preview and text endpoints (`GET /api/files/{attachment_id}/content` and `/text`) — is strictly scoped by `client_id` (returning `404` on mismatch), preventing two visitors behind the same NAT or office Wi-Fi from accessing each other's history, files, or retrieved excerpts. Non-Knowledge-Base conversation chunks are additionally restricted to active messages (`Attachment.message_id IS NOT NULL`), ensuring deleted, replaced, or truncated messages cannot leak into subsequent RAG turns. Attachment responses also set `Vary: X-Client-ID, Cookie` (with `Cache-Control: private, max-age=3600` on `/content`) so browser private caches never serve cached attachment responses after session credentials change.
 
 ### Trusted-Proxy IP Rate Limiting
 
@@ -81,7 +87,8 @@ To protect free-tier Google AI Studio quotas without requiring accounts:
   - `Referrer-Policy: strict-origin-when-cross-origin`
   - `X-Frame-Options: DENY`
   - `Permissions-Policy: camera=(), microphone=(), geolocation=()`
-- **Upload Validation & Safe Serving**: Attachments are size-capped (`MAX_UPLOAD_MB`, default `10 MB`) and validated by file magic bytes (`PNG`, `JPEG`, `WEBP`, `PDF`, UTF-8 text) before storage. Inline previews served via `GET /api/files/{attachment_id}/content` re-check the allowlisted MIME type (`415` otherwise) and set sanitized `Content-Disposition: inline` plus `X-Content-Type-Options: nosniff`, while `GET /api/files/{attachment_id}/text` provides extracted-text fallback if ephemeral disk storage expires.
+- **Upload Validation & Safe Serving**: Attachments are size-capped (`MAX_UPLOAD_MB`, default `10 MB`) and validated by file magic bytes (`PNG`, `JPEG`, `WEBP`, `PDF`, UTF-8 text) before storage; Knowledge Base uploads (`POST /api/knowledge/upload`) further restrict inputs to document formats (`PDF`, `TXT`, `MD`) and reject images. Inline previews served via `GET /api/files/{attachment_id}/content` re-check the allowlisted MIME type (`415` otherwise) and set sanitized `Content-Disposition: inline` plus `X-Content-Type-Options: nosniff`, while `GET /api/files/{attachment_id}/text` provides extracted-text fallback if ephemeral disk storage expires.
+- **RAG Prompt-Injection & Query Hardening**: Retrieved document excerpts are wrapped in `<retrieved_context>` tags with explicit untrusted-data system instructions, and any embedded `</retrieved_context>` sequences in source text are neutralized before prompt injection. User queries are tokenized and quoted (`sanitize_fts5_query`) before hitting SQLite FTS5 `MATCH` to prevent FTS5 operator/syntax injection.
 - **Non-Root Container Runtime**: `backend/Dockerfile` runs Uvicorn as an unprivileged `appuser` (UID `1000`) and includes a built-in container `HEALTHCHECK` against `/api/health`.
 
 ---
