@@ -8,14 +8,51 @@ from collections.abc import Sequence
 from typing import Any
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 from app.core.config import Settings
 
 logger = logging.getLogger(__name__)
 
-EMBED_BATCH_SIZE = 32
+EMBED_BATCH_SIZE = 24
+EMBED_MAX_TOKENS_PER_BATCH = 12_000
 DEFAULT_EMBED_TIMEOUT_SECONDS = 20.0
+DEFAULT_RETRY_DELAY_SECONDS = 2.0
+
+
+def estimate_token_count(text: str) -> int:
+    return max(1, len(text) // 3)
+
+
+def _build_token_safe_batches(texts: list[str]) -> list[list[str]]:
+    batches: list[list[str]] = []
+    current_batch: list[str] = []
+    current_tokens = 0
+
+    for item in texts:
+        item_tokens = estimate_token_count(item)
+        if current_batch and (
+            len(current_batch) >= EMBED_BATCH_SIZE
+            or current_tokens + item_tokens > EMBED_MAX_TOKENS_PER_BATCH
+        ):
+            batches.append(current_batch)
+            current_batch = []
+            current_tokens = 0
+        current_batch.append(item)
+        current_tokens += item_tokens
+
+    if current_batch:
+        batches.append(current_batch)
+    return batches
+
+
+def _is_transient_embed_error(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    if isinstance(exc, genai_errors.APIError):
+        return getattr(exc, "code", None) in (429, 503)
+    return False
 
 
 def normalize_and_pack(values: Sequence[float]) -> bytes | None:
@@ -54,10 +91,12 @@ class EmbeddingService:
         client: Any | None = None,
         *,
         timeout_seconds: float = DEFAULT_EMBED_TIMEOUT_SECONDS,
+        retry_delay_seconds: float = DEFAULT_RETRY_DELAY_SECONDS,
     ) -> None:
         self.settings = settings
         self._client = client
         self.timeout_seconds = timeout_seconds
+        self.retry_delay_seconds = max(0.0, retry_delay_seconds)
 
     def _get_client(self) -> Any | None:
         if self._client is not None:
@@ -103,25 +142,50 @@ class EmbeddingService:
             packed.append(blob)
         return packed
 
-    async def embed_documents(self, texts: list[str]) -> list[bytes] | None:
+    async def _embed_batch_with_retry(
+        self,
+        client: Any,
+        texts: list[str],
+        task_type: str,
+    ) -> list[bytes] | None:
+        for attempt in range(2):
+            try:
+                return await self._embed_batch(client, texts, task_type)
+            except Exception as exc:
+                if attempt == 0 and _is_transient_embed_error(exc):
+                    logger.warning("Transient embedding error; retrying batch once: %s", exc)
+                    if self.retry_delay_seconds > 0:
+                        await asyncio.sleep(self.retry_delay_seconds)
+                    continue
+                logger.warning("Embedding batch failed: %s", exc)
+                return None
+        return None
+
+    async def embed_documents(self, texts: list[str]) -> list[bytes | None] | None:
         if not texts:
             return []
         client = self._get_client()
         if client is None:
             return None
 
-        packed_all: list[bytes] = []
-        try:
-            for start in range(0, len(texts), EMBED_BATCH_SIZE):
-                batch = texts[start : start + EMBED_BATCH_SIZE]
-                batch_vectors = await self._embed_batch(client, batch, "RETRIEVAL_DOCUMENT")
-                if batch_vectors is None:
+        packed_all: list[bytes | None] = []
+        batches = _build_token_safe_batches(texts)
+        for batch in batches:
+            batch_vectors = await self._embed_batch_with_retry(client, batch, "RETRIEVAL_DOCUMENT")
+            if batch_vectors is None:
+                if not packed_all:
+                    logger.warning("Document embedding failed on first batch; falling back to BM25")
                     return None
-                packed_all.extend(batch_vectors)
-            return packed_all
-        except Exception as exc:
-            logger.warning("Document embedding failed; falling back to BM25: %s", exc)
-            return None
+                remaining = len(texts) - len(packed_all)
+                logger.warning(
+                    "Document embedding stopped mid-document; preserving %d vectors (%d BM25-only)",
+                    len(packed_all),
+                    remaining,
+                )
+                packed_all.extend([None] * remaining)
+                return packed_all
+            packed_all.extend(batch_vectors)
+        return packed_all
 
     async def embed_query(self, query: str) -> bytes | None:
         cleaned = query.strip()
@@ -131,9 +195,5 @@ class EmbeddingService:
         if client is None:
             return None
 
-        try:
-            vectors = await self._embed_batch(client, [cleaned], "RETRIEVAL_QUERY")
-            return vectors[0] if vectors else None
-        except Exception as exc:
-            logger.warning("Query embedding failed; falling back to BM25: %s", exc)
-            return None
+        vectors = await self._embed_batch_with_retry(client, [cleaned], "RETRIEVAL_QUERY")
+        return vectors[0] if vectors else None

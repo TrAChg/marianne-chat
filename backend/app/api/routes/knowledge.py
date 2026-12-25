@@ -39,7 +39,7 @@ un utilisateur ne peut ni lire, ni interroger, ni supprimer les données d'une a
 Le serveur applique des en-têtes de sécurité dédiés (`X-Content-Type-Options: nosniff`, \
 `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`), un limiteur de débit \
 à fenêtre glissante par adresse IP (15 requêtes/minute et 100 requêtes/jour par défaut) ainsi \
-qu'une validation stricte des fichiers téléversés (PDF, TXT, MD, PNG, JPEG, WEBP jusqu'à 10 Mo).
+qu'une validation stricte des fichiers téléversés (PDF, TXT, MD, PNG, JPEG, WEBP jusqu'à 30 Mo).
 
 [Page 2]
 # Routage multi-modèles et personas métier
@@ -70,8 +70,8 @@ dans le fil de discussion. L'utilisateur peut activer ou désactiver le RAG à c
 paramètre `use_rag`.
 
 ## Recherche hybride BM25 + vecteurs et fusion RRF
-- **Découpage sémantique par page** : les textes sont segmentés en blocs d'environ 800 caractères \
-avec un chevauchement de 120 caractères (plafond de 150 blocs par document), en conservant le \
+- **Découpage sémantique par page** : les textes sont segmentés en blocs d'environ 1400 caractères \
+avec un chevauchement de 200 caractères (plafond de 1500 blocs par document), en conservant le \
 numéro de page `[Page N]` pour des citations précises.
 - **Branche lexicale SQLite FTS5** : l'index virtuel `document_chunks_fts` utilise le tokenizer \
 `unicode61 remove_diacritics 2`, permettant une recherche BM25 insensible aux accents français \
@@ -80,7 +80,7 @@ et résistante aux caractères spéciaux.
 dimensions, normalisés L2 et stockés en `float32` compact (sans NumPy). En cas d'erreur réseau ou \
 de quota sur l'API d'embeddings, le moteur bascule automatiquement en mode `bm25_only`.
 - **Fusion RRF et défense contre l'injection de prompt** : les deux classements sont combinés par \
-Reciprocal Rank Fusion (`1 / (60 + rang)`). Les 5 meilleurs extraits sont transmis dans une balise \
+Reciprocal Rank Fusion (`1 / (60 + rang)`). Les 6 meilleurs extraits sont transmis dans une balise \
 `<retrieved_context>` traitée comme donnée non fiable, avec citations numérotées `[1]`, `[2]` \
 persistées dans l'historique.
 """

@@ -107,14 +107,14 @@ class Settings(BaseSettings):
     TRUSTED_PROXY_HOPS: int = Field(default=1, ge=1)
     RATE_LIMIT_PER_MINUTE: int = 15
     RATE_LIMIT_PER_DAY: int = 100
-    MAX_UPLOAD_MB: int = 10
+    MAX_UPLOAD_MB: int = 30
     UPLOAD_DIR: str = "./uploads"
     LLM_FIRST_TOKEN_TIMEOUT_SECONDS: float = 20.0
     LLM_REQUEST_TIMEOUT_SECONDS: float = 90.0
     EMBEDDING_MODEL: str = "gemini-embedding-001"
     EMBEDDING_DIM: int = 768
-    RAG_TOP_K: int = 5
-    RAG_MAX_CHUNKS_PER_DOC: int = 150
+    RAG_TOP_K: int = 6
+    RAG_MAX_CHUNKS_PER_DOC: int = 1500
     DEFAULT_MODEL_CHAIN: list[str] = Field(default_factory=lambda: list(DEFAULT_FALLBACK_CHAIN))
     FLAGSHIP_MODELS: list[str] = Field(default_factory=lambda: list(FLAGSHIP_MODEL_IDS))
 

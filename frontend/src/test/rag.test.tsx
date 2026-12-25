@@ -430,6 +430,7 @@ describe("Hybrid RAG Knowledge Base, toggle, and clickable source citations", ()
     };
 
     expect(formatEmbeddingStatus("indexed")).toBe("Hybride");
+    expect(formatEmbeddingStatus("partial")).toBe("Hybride (partiel)");
     expect(formatEmbeddingStatus("bm25_only")).toBe("BM25");
     expect(formatEmbeddingStatus("none")).toBe("Non indexé");
     expect(knowledgeDocumentToAttachment(unindexedDoc).has_extracted_text).toBe(false);

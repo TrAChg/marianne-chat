@@ -12,7 +12,7 @@ services:
       TRUSTED_PROXY_HOPS: 1
       RATE_LIMIT_PER_MINUTE: 15
       RATE_LIMIT_PER_DAY: 100
-      MAX_UPLOAD_MB: 10
+      MAX_UPLOAD_MB: 30
     ports:
       - "127.0.0.1:8000:8000"
     volumes:

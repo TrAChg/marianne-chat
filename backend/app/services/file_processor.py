@@ -42,7 +42,7 @@ ALLOWED_MIME_TYPES: set[str] = {
     "text/markdown",
 }
 
-MAX_EXTRACTED_TEXT_CHARS = 120_000
+MAX_EXTRACTED_TEXT_CHARS = 2_000_000
 
 
 @dataclass(frozen=True)

@@ -1,17 +1,29 @@
+import io
 from pathlib import Path
 from typing import Any
 
 import aiosqlite
 import pytest
+from fastapi import HTTPException, UploadFile
 from google.genai import errors as genai_errors
 from sqlalchemy import select, text
+from starlette.datastructures import Headers
 
 from app.api.routes.knowledge import DEMO_DOC_FILENAME
+from app.core.config import Settings
 from app.db.database import DatabaseManager
-from app.db.models import Attachment, DocumentChunk
+from app.db.models import Attachment, Conversation, DocumentChunk
+from app.services.file_processor import FileProcessor
 from app.services.rag_chunker import chunk_document_text
+from app.services.rag_context import extract_query_tokens
 from app.services.rag_embeddings import EmbeddingService
-from app.services.rag_store import format_rag_context, index_attachment, retrieve_hybrid
+from app.services.rag_store import (
+    delete_chunks_for_conversation,
+    format_rag_context,
+    index_attachment,
+    is_toc_like_chunk,
+    retrieve_hybrid,
+)
 from tests.conftest import FakeChunk, FakeEmbedClient, make_test_settings, parse_sse_events
 from tests.test_files import _make_minimal_pdf_bytes, _make_png_bytes
 
@@ -260,7 +272,11 @@ async def test_hybrid_rrf_ranking_and_embedding_fallback(tmp_path: Path) -> None
             def failing_embed(_m: str, _c: list[str], _cfg: Any) -> list[list[float]]:
                 raise genai_errors.APIError(429, {"error": {"message": "Quota exceeded"}})
 
-            failing_svc = EmbeddingService(settings=settings, client=FakeEmbedClient(failing_embed))
+            failing_svc = EmbeddingService(
+                settings=settings,
+                client=FakeEmbedClient(failing_embed),
+                retry_delay_seconds=0.0,
+            )
             att_fallback = Attachment(
                 client_id="client-rrf-01",
                 filename="fallback.txt",
@@ -617,7 +633,7 @@ async def test_embedding_service_batches_documents_and_sets_task_type(tmp_path: 
     vectors = await embed_svc.embed_documents(texts)
     assert vectors is not None
     assert len(vectors) == 40
-    assert [len(c["contents"]) for c in fake_client.models_api.calls] == [32, 8]
+    assert [len(c["contents"]) for c in fake_client.models_api.calls] == [24, 16]
     assert fake_client.models_api.calls[0]["config"].task_type == "RETRIEVAL_DOCUMENT"
     assert fake_client.models_api.calls[0]["config"].output_dimensionality == 4
 
@@ -914,3 +930,633 @@ async def test_demo_knowledge_handles_duplicate_demo_filenames_without_500(make_
         demo_res = await client.post("/api/knowledge/demo", headers=headers)
         assert demo_res.status_code == 200
         assert demo_res.json()["id"] == listed[0]["id"]
+
+
+def _make_multipage_pdf_bytes(page_texts: list[str]) -> bytes:
+    parts: list[bytes] = [b"%PDF-1.4\n"]
+    offsets: list[int] = [0]
+
+    def add_obj(body: bytes) -> None:
+        offsets.append(sum(len(p) for p in parts))
+        parts.append(body)
+
+    page_count = len(page_texts)
+    font_obj_id = 3
+    first_page_obj_id = 4
+    kids = " ".join(f"{first_page_obj_id + i * 2} 0 R" for i in range(page_count))
+
+    add_obj(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    add_obj(
+        f"2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {page_count} >>\nendobj\n".encode("ascii")
+    )
+    add_obj(
+        b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        b"/Encoding /WinAnsiEncoding >>\nendobj\n"
+    )
+
+    for idx, page_text in enumerate(page_texts):
+        page_id = first_page_obj_id + idx * 2
+        stream_id = page_id + 1
+        escaped_lines = [
+            line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+            for line in page_text.splitlines()
+        ]
+        commands = ["BT /F1 10 Tf 36 760 Td 12 TL"]
+        for line in escaped_lines:
+            commands.append(f"({line}) Tj T*")
+        commands.append("ET")
+        stream_bytes = "\n".join(commands).encode("cp1252", errors="replace")
+
+        add_obj(
+            (
+                f"{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                f"/Resources << /Font << /F1 {font_obj_id} 0 R >> >> "
+                f"/Contents {stream_id} 0 R >>\nendobj\n"
+            ).encode("ascii")
+        )
+        add_obj(
+            f"{stream_id} 0 obj\n<< /Length {len(stream_bytes)} >>\nstream\n".encode("ascii")
+            + stream_bytes
+            + b"\nendstream\nendobj\n"
+        )
+
+    xref_pos = sum(len(p) for p in parts)
+    xref_lines = [f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode("ascii")]
+    for off in offsets[1:]:
+        xref_lines.append(f"{off:010d} 00000 n \n".encode("ascii"))
+    parts.extend(xref_lines)
+    parts.append(
+        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode(
+            "ascii"
+        )
+    )
+    return b"".join(parts)
+
+
+@pytest.mark.asyncio
+async def test_default_upload_limit_accepts_over_10mb_and_rejects_over_30mb(
+    tmp_path: Path,
+) -> None:
+    defaults = Settings(_env_file=None)  # type: ignore[call-arg]
+    processor = FileProcessor(
+        upload_dir=str(tmp_path / "uploads"),
+        max_upload_bytes=defaults.max_upload_bytes,
+    )
+
+    eleven_mb_payload = b"A" * (11 * 1024 * 1024)
+    accepted_upload = UploadFile(
+        file=io.BytesIO(eleven_mb_payload),
+        filename="large_notes.txt",
+        headers=Headers({"content-type": "text/plain"}),
+    )
+    processed = await processor.process_upload(
+        accepted_upload, "client-size-check", allow_images=False
+    )
+    assert processed.size_bytes == len(eleven_mb_payload)
+    assert processed.extracted_text is not None
+    assert len(processed.extracted_text) > 150_000
+
+    oversized_payload = b"B" * (30 * 1024 * 1024 + 1)
+    rejected_upload = UploadFile(
+        file=io.BytesIO(oversized_payload),
+        filename="too_large.txt",
+        headers=Headers({"content-type": "text/plain"}),
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        await processor.process_upload(rejected_upload, "client-size-check", allow_images=False)
+    assert exc_info.value.status_code == 413
+
+    large_doc = "\n\n".join(
+        f"[Page {i}]\n"
+        + ("Paragraphe analytique sur les modèles probabilistes et l'inférence bayésienne. " * 22)
+        for i in range(1, 130)
+    )
+    assert len(large_doc) > 220_000
+    default_chunks = chunk_document_text(large_doc)
+    assert len(default_chunks) > 150
+    assert all(len(c.content) <= 1400 for c in default_chunks)
+    assert default_chunks[-1].page_number == 129
+
+
+@pytest.mark.asyncio
+async def test_large_multipage_textbook_indexed_past_page_62_without_truncation(
+    tmp_path: Path,
+) -> None:
+    defaults = Settings(_env_file=None)  # type: ignore[call-arg]
+    settings = make_test_settings(
+        tmp_path,
+        GEMINI_API_KEY="",
+        MAX_UPLOAD_MB=defaults.MAX_UPLOAD_MB,
+        RAG_MAX_CHUNKS_PER_DOC=defaults.RAG_MAX_CHUNKS_PER_DOC,
+    )
+    db_manager = DatabaseManager(settings.DATABASE_URL)
+    embed_svc = EmbeddingService(settings=settings, retry_delay_seconds=0.0)
+    processor = FileProcessor(
+        upload_dir=settings.UPLOAD_DIR,
+        max_upload_bytes=settings.max_upload_bytes,
+    )
+    await db_manager.init_db()
+
+    filler_lines = [
+        "Ce paragraphe presente des rappels mathematiques generaux sur l'analyse de donnees, "
+        "les espaces vectoriels euclidiens et les matrices de covariance empiriques."
+    ] * 12
+    filler = "\n".join(filler_lines)
+
+    page_texts: list[str] = []
+    for page_num in range(1, 86):
+        if page_num == 62:
+            body = (
+                "7.2.1 Partition floue\n"
+                "Une partition floue associe a chaque observation un degre d'appartenance "
+                "u_ik compris entre 0 et 1 dont la somme vaut 1 pour chaque individu.\n"
+                f"{filler}"
+            )
+        elif page_num == 82:
+            body = (
+                "9.4 Validation croisée stratifiée\n"
+                "La validation croisée stratifiée préserve les proportions de classes "
+                "dans chaque pli d'apprentissage et d'évaluation.\n"
+                f"{filler}"
+            )
+        else:
+            body = f"Section {page_num}.1 Notions generales de statistique.\n{filler}"
+        page_texts.append(body)
+
+    pdf_bytes = _make_multipage_pdf_bytes(page_texts)
+    pdf_upload = UploadFile(
+        file=io.BytesIO(pdf_bytes),
+        filename="poly_SY09.pdf",
+        headers=Headers({"content-type": "application/pdf"}),
+    )
+    processed = await processor.process_upload(pdf_upload, "client-textbook-01", allow_images=False)
+    assert processed.extracted_text is not None
+    assert len(processed.extracted_text) > 150_000
+    assert "[Page 62]" in processed.extracted_text
+    assert "[Page 82]" in processed.extracted_text
+
+    try:
+        async with db_manager.session_factory() as session:
+            att = Attachment(
+                id=processed.attachment_id,
+                client_id="client-textbook-01",
+                filename=processed.filename,
+                mime_type=processed.mime_type,
+                size_bytes=processed.size_bytes,
+                storage_path=processed.storage_path,
+                extracted_text=processed.extracted_text,
+                is_knowledge_base=True,
+            )
+            session.add(att)
+            chunk_count = await index_attachment(
+                session, att, embed_svc, max_chunks=settings.RAG_MAX_CHUNKS_PER_DOC
+            )
+            await session.commit()
+            assert chunk_count >= 160
+
+            hits_p62 = await retrieve_hybrid(
+                session,
+                embed_svc,
+                client_id="client-textbook-01",
+                conversation_id="conv-tb",
+                query="what is Partition floue ?",
+                top_k=6,
+            )
+            assert hits_p62
+            assert hits_p62[0].page_number == 62
+
+            hits_p82 = await retrieve_hybrid(
+                session,
+                embed_svc,
+                client_id="client-textbook-01",
+                conversation_id="conv-tb",
+                query="Explique la validation croisée stratifiée",
+                top_k=6,
+            )
+            assert hits_p82
+            assert hits_p82[0].page_number == 82
+    finally:
+        await db_manager.dispose()
+
+
+@pytest.mark.asyncio
+async def test_toc_downranking_and_typo_tolerant_multilingual_query(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path, GEMINI_API_KEY="")
+    db_manager = DatabaseManager(settings.DATABASE_URL)
+    embed_svc = EmbeddingService(settings=settings, retry_delay_seconds=0.0)
+    await db_manager.init_db()
+
+    toc_page = (
+        "Table des matières\n"
+        "4.1 Introduction à la décision bayésienne ...... 35\n"
+        "4.2 Règle minimisant le risque ...... 38\n"
+        "7.1 Classification non supervisée ...... 58\n"
+        "7.2.1 Partition floue ...... 62\n"
+        "7.3 Méthodes des nuées dynamiques ...... 66"
+    )
+    body_ch4 = (
+        "4.2 Règle minimisant le risque\n"
+        "Dans le cadre de la théorie de la décision bayésienne, la règle minimisant le risque "
+        "moyen choisit la classe qui minimise l'espérance conditionnelle du coût d'erreur "
+        "R(alpha_i | x) = somme_j L(alpha_i, omega_j) P(omega_j | x)."
+    )
+    body_p62 = (
+        "7.2.1 Partition floue\n"
+        "Contrairement à une partition dure, une partition floue d'un ensemble de n individus "
+        "en K classes est définie par une matrice d'appartenance U = (u_ik) telle que "
+        "u_ik appartient à [0, 1] et la somme sur k des u_ik vaut 1."
+    )
+    distractor_p12 = (
+        "2.1 Rappels sur les partitions dures\n"
+        "Une partition en classes disjointes sépare les observations sans recouvrement."
+    )
+    distractor_p50 = (
+        "5.3 Estimation du risque empirique\n"
+        "Le risque empirique mesure le taux d'erreur moyen observé sur l'échantillon."
+    )
+
+    toc_no_dots_capitalized = (
+        "Table des matières\n"
+        "Chapitre 1 Introduction générale 5\n"
+        "Chapitre 4 Règle minimisant le risque 38\n"
+        "CHAPITRE 7 Partition floue 62"
+    )
+    toc_multispace_dots = (
+        "Sommaire\n"
+        "4.1 Introduction .  .  .  35\n"
+        "4.2 Règle minimisant le risque .  .  .  38\n"
+        "7.2.1 Partition floue .  .  .  62"
+    )
+    assert is_toc_like_chunk(toc_page) is True
+    assert is_toc_like_chunk(toc_no_dots_capitalized) is True
+    assert is_toc_like_chunk(toc_multispace_dots) is True
+    assert is_toc_like_chunk(body_p62) is False
+    assert is_toc_like_chunk(body_ch4) is False
+    assert extract_query_tokens("Tell me about regle minisant risque ?") == [
+        "regle",
+        "minisant",
+        "risque",
+    ]
+
+    full_doc = (
+        f"[Page 5]\n{toc_page}\n\n"
+        f"[Page 12]\n{distractor_p12}\n\n"
+        f"[Page 38]\n{body_ch4}\n\n"
+        f"[Page 50]\n{distractor_p50}\n\n"
+        f"[Page 62]\n{body_p62}"
+    )
+
+    try:
+        async with db_manager.session_factory() as session:
+            att = Attachment(
+                client_id="client-toc-01",
+                filename="poly_SY09.pdf",
+                mime_type="application/pdf",
+                size_bytes=2048,
+                storage_path=str(tmp_path / "poly_SY09.pdf"),
+                extracted_text=full_doc,
+                is_knowledge_base=True,
+            )
+            session.add(att)
+            await index_attachment(session, att, embed_svc)
+            await session.commit()
+
+            pf_results = await retrieve_hybrid(
+                session,
+                embed_svc,
+                client_id="client-toc-01",
+                conversation_id="conv-toc",
+                query="what is Partition floue ?",
+                top_k=6,
+            )
+            assert pf_results
+            assert pf_results[0].page_number == 62
+            toc_positions = [i for i, r in enumerate(pf_results) if r.page_number == 5]
+            if toc_positions:
+                assert toc_positions[0] > 0
+
+            typo_results = await retrieve_hybrid(
+                session,
+                embed_svc,
+                client_id="client-toc-01",
+                conversation_id="conv-toc",
+                query="Tell me about regle minisant risque ?",
+                top_k=6,
+            )
+            assert typo_results
+            assert typo_results[0].page_number == 38
+            assert "minimisant le risque" in typo_results[0].excerpt
+    finally:
+        await db_manager.dispose()
+
+
+@pytest.mark.asyncio
+async def test_partial_embedding_preservation_on_mid_document_429_and_token_budget(
+    tmp_path: Path,
+) -> None:
+    call_count = 0
+
+    def partial_429_embed(_model: str, contents: list[str], _config: Any) -> list[list[float]]:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            return [[1.0, 0.0, 0.0, 0.0] for _ in contents]
+        raise genai_errors.APIError(429, {"error": {"message": "30K TPM quota exceeded"}})
+
+    settings = make_test_settings(tmp_path, EMBEDDING_DIM=4)
+    db_manager = DatabaseManager(settings.DATABASE_URL)
+    fake_client = FakeEmbedClient(partial_429_embed)
+    embed_svc = EmbeddingService(settings=settings, client=fake_client, retry_delay_seconds=0.0)
+    await db_manager.init_db()
+
+    # 30 pages => 2 batches (24 + 6). Batch 1 succeeds, batch 2 fails twice (initial + 1 retry).
+    doc_text = "\n\n".join(
+        f"[Page {i}]\nChapitre {i} sur l'apprentissage statistique et la classification."
+        for i in range(1, 31)
+    )
+
+    try:
+        async with db_manager.session_factory() as session:
+            att = Attachment(
+                client_id="client-partial-01",
+                filename="cours_long.pdf",
+                mime_type="application/pdf",
+                size_bytes=4096,
+                storage_path=str(tmp_path / "cours_long.pdf"),
+                extracted_text=doc_text,
+                is_knowledge_base=True,
+            )
+            session.add(att)
+            count = await index_attachment(session, att, embed_svc)
+            await session.commit()
+
+            assert count == 30
+            assert att.embedding_status == "partial"
+            assert call_count == 3  # batch 1 ok, batch 2 initial 429, batch 2 retry 429
+
+            stored_chunks = list(
+                (
+                    await session.execute(
+                        select(DocumentChunk)
+                        .where(DocumentChunk.attachment_id == att.id)
+                        .order_by(DocumentChunk.chunk_index.asc())
+                    )
+                ).scalars()
+            )
+            assert len(stored_chunks) == 30
+            assert all(c.embedding is not None for c in stored_chunks[:24])
+            assert all(c.embedding is None for c in stored_chunks[24:])
+    finally:
+        await db_manager.dispose()
+
+    # Verify token-budget batching splits large chunks below the per-batch cap.
+    ok_client = FakeEmbedClient(lambda _m, contents, _cfg: [[1.0, 0.0, 0.0, 0.0] for _ in contents])
+    ok_svc = EmbeddingService(settings=settings, client=ok_client, retry_delay_seconds=0.0)
+    # Each text is ~15,000 chars (~5,000 est tokens), so at most 2 fit per 12K-token batch.
+    big_texts = ["x" * 15_000 for _ in range(5)]
+    vecs = await ok_svc.embed_documents(big_texts)
+    assert vecs is not None
+    assert len(vecs) == 5
+    assert [len(c["contents"]) for c in ok_client.models_api.calls] == [2, 2, 1]
+
+
+@pytest.mark.asyncio
+async def test_partial_embedding_retrieval_ranks_unembedded_exact_match_above_embedded_distractors(
+    tmp_path: Path,
+) -> None:
+    batch_calls = 0
+
+    def partial_embed(_model: str, contents: list[str], config: Any) -> list[list[float]]:
+        nonlocal batch_calls
+        task_type = getattr(config, "task_type", "")
+        if task_type == "RETRIEVAL_QUERY":
+            return [[1.0, 0.0, 0.0, 0.0]]
+        batch_calls += 1
+        if batch_calls == 1:
+            return [[1.0, 0.0, 0.0, 0.0] for _ in contents]
+        raise genai_errors.APIError(429, {"error": {"message": "30K TPM quota exceeded"}})
+
+    settings = make_test_settings(tmp_path, EMBEDDING_DIM=4)
+    db_manager = DatabaseManager(settings.DATABASE_URL)
+    fake_client = FakeEmbedClient(partial_embed)
+    embed_svc = EmbeddingService(settings=settings, client=fake_client, retry_delay_seconds=0.0)
+    await db_manager.init_db()
+
+    pages: list[str] = []
+    for page_num in range(1, 36):
+        if page_num == 10:
+            pages.append(
+                "[Page 10]\n"
+                "3.1 Analyse discriminante linéaire\n"
+                "L'analyse discriminante linéaire projette les individus afin de maximiser "
+                "la séparation entre classes tout en considérant une partition dure."
+            )
+        elif page_num == 32:
+            pages.append(
+                "[Page 32]\n"
+                "7.2.1 Partition floue\n"
+                "Une partition floue associe à chaque individu un degré d'appartenance u_ik "
+                "dans [0, 1] dont la somme sur les K classes vaut 1."
+            )
+        else:
+            pages.append(
+                f"[Page {page_num}]\n"
+                f"Section {page_num}.1 Rappels sur la partition en classes disjointes."
+            )
+
+    try:
+        async with db_manager.session_factory() as session:
+            att = Attachment(
+                client_id="client-partial-rrf",
+                filename="poly_SY09.pdf",
+                mime_type="application/pdf",
+                size_bytes=8192,
+                storage_path=str(tmp_path / "poly_SY09.pdf"),
+                extracted_text="\n\n".join(pages),
+                is_knowledge_base=True,
+            )
+            session.add(att)
+            await index_attachment(session, att, embed_svc)
+            await session.commit()
+            assert att.embedding_status == "partial"
+
+            late_hits = await retrieve_hybrid(
+                session,
+                embed_svc,
+                client_id="client-partial-rrf",
+                conversation_id="conv-partial-rrf",
+                query="what is Partition floue ?",
+                top_k=6,
+            )
+            assert late_hits
+            assert late_hits[0].page_number == 32
+            assert late_hits[0].retrieval_mode == "bm25"
+
+            early_hits = await retrieve_hybrid(
+                session,
+                embed_svc,
+                client_id="client-partial-rrf",
+                conversation_id="conv-partial-rrf",
+                query="analyse discriminante linéaire",
+                top_k=6,
+            )
+            assert early_hits
+            assert early_hits[0].page_number == 10
+            assert early_hits[0].retrieval_mode == "hybrid"
+    finally:
+        await db_manager.dispose()
+
+
+@pytest.mark.asyncio
+async def test_delete_chunks_for_conversation_batches_over_1000_chunks(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path, GEMINI_API_KEY="")
+    db_manager = DatabaseManager(settings.DATABASE_URL)
+    embed_svc = EmbeddingService(settings=settings, retry_delay_seconds=0.0)
+    await db_manager.init_db()
+
+    doc_text = "\n\n".join(
+        f"[Page {i}]\nContenu de la page {i} pour vérifier la suppression par lots."
+        for i in range(1, 1051)
+    )
+
+    try:
+        async with db_manager.session_factory() as session:
+            session.add(Conversation(id="conv-del-batch", client_id="client-del-batch"))
+            await session.flush()
+            att = Attachment(
+                client_id="client-del-batch",
+                conversation_id="conv-del-batch",
+                filename="huge_conv_doc.pdf",
+                mime_type="application/pdf",
+                size_bytes=1024,
+                storage_path=str(tmp_path / "huge_conv_doc.pdf"),
+                extracted_text=doc_text,
+                is_knowledge_base=False,
+            )
+            session.add(att)
+            count = await index_attachment(session, att, embed_svc, max_chunks=1500)
+            await session.commit()
+            assert count == 1050
+
+            await delete_chunks_for_conversation(session, "conv-del-batch", "client-del-batch")
+            await session.commit()
+
+            remaining_chunks = (
+                (
+                    await session.execute(
+                        select(DocumentChunk).where(DocumentChunk.attachment_id == att.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            remaining_fts = (
+                await session.execute(
+                    text("SELECT COUNT(*) FROM document_chunks_fts WHERE client_id = :cid"),
+                    {"cid": "client-del-batch"},
+                )
+            ).scalar_one()
+            assert remaining_chunks == []
+            assert remaining_fts == 0
+    finally:
+        await db_manager.dispose()
+
+
+def test_benchmark_script_requires_gemini_key_and_reads_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scripts import benchmark_rag_vs_llm
+
+    pdf_file = tmp_path / "sample.pdf"
+    pdf_file.write_bytes(_make_minimal_pdf_bytes("Partition floue"))
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(benchmark_rag_vs_llm, "BACKEND_ROOT", tmp_path)
+
+    exit_code = benchmark_rag_vs_llm.main([str(pdf_file), "--use-embeddings"])
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "GEMINI_API_KEY" in captured.err
+
+    exit_code_live = benchmark_rag_vs_llm.main([str(pdf_file), "--live-llm"])
+    captured_live = capsys.readouterr()
+    assert exit_code_live == 1
+    assert "GEMINI_API_KEY" in captured_live.err
+
+    (tmp_path / ".env").write_text("GEMINI_API_KEY=dotenv-test-key\n", encoding="utf-8")
+    resolved = benchmark_rag_vs_llm._resolve_gemini_api_key(
+        benchmark_rag_vs_llm.BenchmarkOptions(use_embeddings=True)
+    )
+    assert resolved == "dotenv-test-key"
+
+
+@pytest.mark.asyncio
+async def test_single_content_token_query_ranks_late_high_tf_page_first(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path, GEMINI_API_KEY="")
+    db_manager = DatabaseManager(settings.DATABASE_URL)
+    embed_svc = EmbeddingService(settings=settings, retry_delay_seconds=0.0)
+    await db_manager.init_db()
+
+    filler = (
+        "Ce chapitre introductif rappelle les notations matricielles, la variance empirique, "
+        "la covariance multivariée et les projections orthogonales sur des espaces euclidiens. "
+    ) * 6
+    pages: list[str] = []
+    for page_num in range(1, 41):
+        if page_num == 38:
+            pages.append(
+                "[Page 38]\n"
+                "6.2 Entropie de Shannon et décision bayésienne\n"
+                "L'entropie mesure l'incertitude moyenne d'une variable aléatoire discrète. "
+                "Plus l'entropie est élevée, plus la distribution est uniforme ; une entropie "
+                "nulle correspond à un événement certain. L'entropie conditionnelle et l'entropie "
+                "croisée guident la construction des arbres de décision."
+            )
+        elif page_num <= 30:
+            pages.append(
+                f"[Page {page_num}]\n"
+                f"Section {page_num}.1 Rappels généraux (mention rapide de l'entropie).\n{filler}"
+            )
+        else:
+            pages.append(
+                f"[Page {page_num}]\nSection {page_num}.1 Méthodes de validation.\n{filler}"
+            )
+
+    try:
+        async with db_manager.session_factory() as session:
+            att = Attachment(
+                client_id="client-single-tok",
+                filename="poly_SY09.pdf",
+                mime_type="application/pdf",
+                size_bytes=8192,
+                storage_path=str(tmp_path / "poly_SY09.pdf"),
+                extracted_text="\n\n".join(pages),
+                is_knowledge_base=True,
+            )
+            session.add(att)
+            await index_attachment(session, att, embed_svc)
+            await session.commit()
+
+            exact_hits = await retrieve_hybrid(
+                session,
+                embed_svc,
+                client_id="client-single-tok",
+                conversation_id="conv-single-tok",
+                query="What is entropie ?",
+                top_k=6,
+            )
+            assert exact_hits
+            assert exact_hits[0].page_number == 38
+
+            typo_hits = await retrieve_hybrid(
+                session,
+                embed_svc,
+                client_id="client-single-tok",
+                conversation_id="conv-single-tok",
+                query="What is bayezienne ?",
+                top_k=6,
+            )
+            assert typo_hits
+            assert typo_hits[0].page_number == 38
+    finally:
+        await db_manager.dispose()

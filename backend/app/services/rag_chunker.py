@@ -1,9 +1,9 @@
 import re
 from dataclasses import dataclass
 
-DEFAULT_CHUNK_SIZE = 800
-DEFAULT_CHUNK_OVERLAP = 120
-DEFAULT_MAX_CHUNKS = 150
+DEFAULT_CHUNK_SIZE = 1400
+DEFAULT_CHUNK_OVERLAP = 200
+DEFAULT_MAX_CHUNKS = 1500
 
 _PAGE_MARKER_RE = re.compile(r"(?m)^[ \t]*\[Page\s+(\d+)\][ \t]*$")
 _SPLIT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (

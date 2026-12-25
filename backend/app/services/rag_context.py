@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,11 +16,26 @@ _CLOSING_CONTEXT_TAG_RE = re.compile(r"</\s*retrieved_context\s*>", flags=re.IGN
 _STOPWORDS: frozenset[str] = frozenset({
     "le", "la", "les", "un", "une", "des", "du", "de", "d", "l", "et", "ou", "en", "dans", "sur",
     "pour", "par", "avec", "sans", "que", "qui", "quoi", "quel", "quelle", "quels", "quelles",
-    "est", "sont", "ce", "cet", "cette", "ces", "au", "aux", "a", "à", "the", "an", "and", "or",
-    "of", "to", "in", "on", "for", "with", "is", "are", "was", "were", "be", "what", "how",
-    "why", "this", "that",
+    "est", "sont", "ce", "cet", "cette", "ces", "au", "aux", "a", "c", "qu", "je", "tu", "il",
+    "elle", "nous", "vous", "ils", "elles", "on", "me", "moi", "te", "toi", "se", "soi", "mon",
+    "ma", "mes", "ton", "ta", "tes", "son", "sa", "ses", "notre", "nos", "votre", "vos", "leur",
+    "leurs", "tout", "tous", "toutes", "toute", "dis", "dire", "parle", "parler", "explique",
+    "expliquer", "definir", "decrire", "donne", "donner", "montre", "montrer", "peux", "peut",
+    "peuvent", "etre", "avoir", "faire", "fait", "comment", "pourquoi", "quand", "mais", "donc",
+    "car", "ni", "ne", "pas", "plus", "tres", "bien", "merci", "stp", "svp", "bonjour", "salut",
+    "the", "an", "and", "or", "of", "to", "in", "for", "with", "from", "into", "is", "are",
+    "was", "were", "be", "been", "being", "what", "how", "why", "where", "when", "who", "which",
+    "this", "that", "these", "those", "tell", "about", "explain", "define", "describe", "please",
+    "give", "show", "can", "you", "your", "could", "would", "should", "will", "does", "do", "did",
+    "have", "has", "had", "my", "we", "our", "they", "them", "their", "it", "its", "all", "some",
+    "any", "know", "need", "want",
 })
 # fmt: on
+
+
+def normalize_search_text(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text.lower())
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
 
 
 @dataclass(frozen=True)
@@ -64,27 +80,47 @@ def deserialize_sources(raw: str | None) -> list[dict[str, Any]]:
     return [item for item in parsed if isinstance(item, dict)]
 
 
-def sanitize_fts5_query(query: str) -> str:
+def extract_query_tokens(query: str) -> list[str]:
     raw_tokens = _WORD_TOKEN_RE.findall(query)
     if not raw_tokens:
-        return ""
+        return []
 
     filtered = [tok for tok in raw_tokens if len(tok) >= 2 or tok.isdigit()]
     candidates = filtered or raw_tokens
-    meaningful = [tok for tok in candidates if tok.lower() not in _STOPWORDS]
+    meaningful = [tok for tok in candidates if normalize_search_text(tok) not in _STOPWORDS]
     selected = meaningful or candidates
 
     deduped: list[str] = []
     seen: set[str] = set()
     for tok in selected:
-        key = tok.lower()
+        key = normalize_search_text(tok)
         if key not in seen:
             seen.add(key)
             deduped.append(tok)
         if len(deduped) >= MAX_FTS_QUERY_TOKENS:
             break
+    return deduped
 
-    return " OR ".join(f'"{tok}"' for tok in deduped)
+
+def _format_fts_token(token: str) -> str:
+    if len(token) >= 5 and not token.isdigit():
+        return f'"{token}"*'
+    return f'"{token}"'
+
+
+def build_fts5_queries(query: str) -> tuple[str, str]:
+    tokens = extract_query_tokens(query)
+    if not tokens:
+        return "", ""
+    formatted = [_format_fts_token(tok) for tok in tokens]
+    or_query = " OR ".join(formatted)
+    and_query = " AND ".join(formatted) if len(formatted) >= 2 else ""
+    return and_query, or_query
+
+
+def sanitize_fts5_query(query: str) -> str:
+    _, or_query = build_fts5_queries(query)
+    return or_query
 
 
 def make_excerpt(content: str, max_chars: int = MAX_EXCERPT_CHARS) -> str:

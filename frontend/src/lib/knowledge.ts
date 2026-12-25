@@ -11,6 +11,7 @@ export function inferMimeTypeFromFilename(filename: string): string {
 
 export function formatEmbeddingStatus(status: string): string {
   if (status === "indexed") return "Hybride";
+  if (status === "partial") return "Hybride (partiel)";
   if (status === "bm25_only") return "BM25";
   return "Non indexé";
 }
