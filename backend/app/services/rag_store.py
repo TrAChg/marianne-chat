@@ -444,7 +444,7 @@ async def retrieve_hybrid(
     bm25_ranks = _merge_bm25_passes(strict_ranks, broad_ranks, branch_limit)
 
     fuzzy_ranks: dict[str, int] = {}
-    if not strict_ranks or len(bm25_ranks) < top_k:
+    if or_query and ((and_query and not strict_ranks) or len(bm25_ranks) < top_k):
         query_tokens = extract_query_tokens(query)
         fuzzy_inputs = [(chunk.id, chunk.chunk_index, chunk.content) for chunk, _ in candidates]
         fuzzy_ranks = await asyncio.to_thread(

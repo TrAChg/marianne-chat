@@ -1488,3 +1488,75 @@ def test_benchmark_script_requires_gemini_key_and_reads_dotenv(
         benchmark_rag_vs_llm.BenchmarkOptions(use_embeddings=True)
     )
     assert resolved == "dotenv-test-key"
+
+
+@pytest.mark.asyncio
+async def test_single_content_token_query_ranks_late_high_tf_page_first(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path, GEMINI_API_KEY="")
+    db_manager = DatabaseManager(settings.DATABASE_URL)
+    embed_svc = EmbeddingService(settings=settings, retry_delay_seconds=0.0)
+    await db_manager.init_db()
+
+    filler = (
+        "Ce chapitre introductif rappelle les notations matricielles, la variance empirique, "
+        "la covariance multivariée et les projections orthogonales sur des espaces euclidiens. "
+    ) * 6
+    pages: list[str] = []
+    for page_num in range(1, 41):
+        if page_num == 38:
+            pages.append(
+                "[Page 38]\n"
+                "6.2 Entropie de Shannon et décision bayésienne\n"
+                "L'entropie mesure l'incertitude moyenne d'une variable aléatoire discrète. "
+                "Plus l'entropie est élevée, plus la distribution est uniforme ; une entropie "
+                "nulle correspond à un événement certain. L'entropie conditionnelle et l'entropie "
+                "croisée guident la construction des arbres de décision."
+            )
+        elif page_num <= 30:
+            pages.append(
+                f"[Page {page_num}]\n"
+                f"Section {page_num}.1 Rappels généraux (mention rapide de l'entropie).\n{filler}"
+            )
+        else:
+            pages.append(
+                f"[Page {page_num}]\nSection {page_num}.1 Méthodes de validation.\n{filler}"
+            )
+
+    try:
+        async with db_manager.session_factory() as session:
+            att = Attachment(
+                client_id="client-single-tok",
+                filename="poly_SY09.pdf",
+                mime_type="application/pdf",
+                size_bytes=8192,
+                storage_path=str(tmp_path / "poly_SY09.pdf"),
+                extracted_text="\n\n".join(pages),
+                is_knowledge_base=True,
+            )
+            session.add(att)
+            await index_attachment(session, att, embed_svc)
+            await session.commit()
+
+            exact_hits = await retrieve_hybrid(
+                session,
+                embed_svc,
+                client_id="client-single-tok",
+                conversation_id="conv-single-tok",
+                query="What is entropie ?",
+                top_k=6,
+            )
+            assert exact_hits
+            assert exact_hits[0].page_number == 38
+
+            typo_hits = await retrieve_hybrid(
+                session,
+                embed_svc,
+                client_id="client-single-tok",
+                conversation_id="conv-single-tok",
+                query="What is bayezienne ?",
+                top_k=6,
+            )
+            assert typo_hits
+            assert typo_hits[0].page_number == 38
+    finally:
+        await db_manager.dispose()
