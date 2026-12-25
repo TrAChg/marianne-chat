@@ -20,7 +20,7 @@ services:
       - key: RATE_LIMIT_PER_DAY
         value: "100"
       - key: MAX_UPLOAD_MB
-        value: "10"
+        value: "30"
       - key: CORS_ORIGINS
         sync: false
       - key: GEMINI_API_KEY

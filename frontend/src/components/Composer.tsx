@@ -171,7 +171,7 @@ export function Composer({
 
         <p className="mt-2 text-center text-[11px] text-[var(--mc-ink-subtle)]">
           Session anonyme sans compte · Entrée pour envoyer, Maj+Entrée pour un retour à la ligne ·
-          Images &amp; PDF (max 10 Mo)
+          Images &amp; PDF (max 30 Mo)
         </p>
       </div>
     </div>
