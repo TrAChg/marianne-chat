@@ -12,8 +12,9 @@ from app.api.deps import (
 from app.core.config import Settings
 from app.core.session import resolve_client_id
 from app.db.models import Attachment
-from app.schemas.api import KnowledgeDocumentResponse
+from app.schemas.api import AttachmentGraphResponse, KnowledgeDocumentResponse
 from app.services.file_processor import FileProcessor
+from app.services.graph_store import get_graph_summary
 from app.services.rag_embeddings import EmbeddingService
 from app.services.rag_store import delete_chunks_for_attachment, index_attachment
 
@@ -208,6 +209,26 @@ async def load_demo_knowledge_document(
     await db.refresh(attachment)
     response.status_code = status.HTTP_201_CREATED
     return _to_knowledge_response(attachment)
+
+
+@router.get("/{attachment_id}/graph", response_model=AttachmentGraphResponse)
+async def get_knowledge_document_graph(
+    attachment_id: str,
+    client_id: str = Depends(resolve_client_id),
+    db: AsyncSession = Depends(get_db),
+) -> AttachmentGraphResponse:
+    stmt = select(Attachment).where(
+        Attachment.id == attachment_id,
+        Attachment.client_id == client_id,
+    )
+    attachment = (await db.execute(stmt)).scalar_one_or_none()
+    if attachment is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        )
+    summary = await get_graph_summary(db, client_id, attachment)
+    return AttachmentGraphResponse(**summary)
 
 
 @router.delete("/{attachment_id}", status_code=status.HTTP_204_NO_CONTENT)

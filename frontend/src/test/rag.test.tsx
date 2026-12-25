@@ -9,6 +9,7 @@ import {
   formatEmbeddingStatus,
   knowledgeDocumentToAttachment,
   RAG_STORAGE_KEY,
+  RETRIEVAL_MODE_STORAGE_KEY,
 } from "../lib/knowledge";
 import type { KnowledgeDocument, ModelsCatalog, Persona, RetrievedSource } from "../types/chat";
 
@@ -265,13 +266,18 @@ describe("Hybrid RAG Knowledge Base, toggle, and clickable source citations", ()
 
     render(<App />);
 
-    const ragToggle = await screen.findByRole("button", { name: /RAG · Actif/i });
-    expect(ragToggle).toHaveAttribute("aria-pressed", "true");
-    await waitFor(() => expect(ragToggle).toHaveTextContent("(1)"));
+    const modeGroup = await screen.findByRole("radiogroup", {
+      name: /Mode de recherche documentaire/i,
+    });
+    const ragRadio = screen.getByRole("radio", { name: "RAG" });
+    const offRadio = screen.getByRole("radio", { name: "Sans RAG" });
+    expect(ragRadio).toHaveAttribute("aria-checked", "true");
+    await waitFor(() => expect(modeGroup).toHaveTextContent("(1)"));
 
     await user.type(screen.getByLabelText("Message à envoyer"), "Comment fonctionne le RAG ?{Enter}");
     expect(await screen.findByText(/Le repli multi-modèles gère les erreurs 429/)).toBeInTheDocument();
     expect(sentPayloads[0]?.use_rag).toBe(true);
+    expect(sentPayloads[0]?.retrieval_mode).toBe("rag");
 
     const citationOne = await screen.findByRole("button", {
       name: /\[1\].*Guide_Marianne_Chat_Demo\.md.*p\. 2/i,
@@ -287,13 +293,109 @@ describe("Hybrid RAG Knowledge Base, toggle, and clickable source citations", ()
     expect(await screen.findByText("Contenu complet du guide démo")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Fermer l'aperçu" }));
 
-    await user.click(ragToggle);
-    expect(screen.getByRole("button", { name: /RAG · Inactif/i })).toHaveAttribute("aria-pressed", "false");
+    await user.click(offRadio);
+    expect(offRadio).toHaveAttribute("aria-checked", "true");
     expect(window.localStorage.getItem(RAG_STORAGE_KEY)).toBe("false");
+    expect(window.localStorage.getItem(RETRIEVAL_MODE_STORAGE_KEY)).toBe("off");
 
     await user.click(screen.getByRole("button", { name: "Régénérer la réponse" }));
     expect(await screen.findByText("Réponse régénérée sans RAG.")).toBeInTheDocument();
     expect(regenPayloads[0]?.use_rag).toBe(false);
+    expect(regenPayloads[0]?.retrieval_mode).toBe("off");
+  });
+
+  it("selects GraphRAG mode, renders Pont graphe badge and collapsible graph paths drawer", async () => {
+    const user = userEvent.setup();
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    const nowIso = "2026-06-15T10:20:00.000Z";
+
+    const graphSources: RetrievedSource[] = [
+      ...SAMPLE_SOURCES,
+      {
+        index: 3,
+        chunk_id: "chunk-bridge-10",
+        attachment_id: "kb-demo-1",
+        filename: "Guide_Marianne_Chat_Demo.md",
+        page_number: 10,
+        excerpt: "Le coordinateur relie FTS5 et le graphe de connaissances.",
+        score: 2.0,
+        retrieval_mode: "graph_bridge",
+      },
+    ];
+    const sampleGraphPaths = [
+      {
+        source_entity: "SQLite FTS5",
+        relation: "uses",
+        target_entity: "Reciprocal Rank Fusion",
+        hop: 1,
+        weight: 2.0,
+        attachment_id: "kb-demo-1",
+        filename: "Guide_Marianne_Chat_Demo.md",
+        evidence_chunk_id: "chunk-bridge-10",
+        evidence_page: 10,
+        evidence_excerpt: "SQLite FTS5 uses Reciprocal Rank Fusion across chapters.",
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const base = handleBaseRoutes(url);
+      if (base) return base;
+      if (url.endsWith("/api/knowledge")) {
+        return new Response(JSON.stringify([DEMO_DOC]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "conv-graphrag",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: nowIso,
+            updated_at: nowIso,
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-graphrag/messages/stream")) {
+        sentPayloads.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response(
+          createSseStream([
+            'event: meta\ndata: {"conversation_id":"conv-graphrag","user_message_id":"u-g1","assistant_message_id":"a-g1","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+            `event: sources\ndata: ${JSON.stringify({ sources: graphSources, graph_paths: sampleGraphPaths })}\n\n`,
+            'event: token\ndata: {"text":"SQLite FTS5 est relié à RRF [3]."}\n\n',
+            'event: done\ndata: {"conversation_id":"conv-graphrag","message_id":"a-g1","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n',
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    render(<App />);
+    const graphRadio = await screen.findByRole("radio", { name: "GraphRAG" });
+    await user.click(graphRadio);
+    expect(graphRadio).toHaveAttribute("aria-checked", "true");
+    expect(window.localStorage.getItem(RETRIEVAL_MODE_STORAGE_KEY)).toBe("graphrag");
+
+    await user.type(screen.getByLabelText("Message à envoyer"), "Relier FTS5 et RRF{Enter}");
+    expect(await screen.findByText(/SQLite FTS5 est relié à RRF/)).toBeInTheDocument();
+    expect(sentPayloads[0]?.retrieval_mode).toBe("graphrag");
+    expect(sentPayloads[0]?.use_rag).toBe(true);
+
+    expect(screen.getByText("GraphRAG", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getByText("Pont graphe")).toBeInTheDocument();
+
+    const drawerToggle = screen.getByRole("button", { name: /Relations du graphe \(1\)/i });
+    expect(drawerToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(drawerToggle);
+    expect(drawerToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("SQLite FTS5")).toBeInTheDocument();
+    expect(screen.getByText("Reciprocal Rank Fusion")).toBeInTheDocument();
   });
 
   it("renders persisted sources when loading an existing conversation and includes them in Markdown export", async () => {

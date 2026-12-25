@@ -14,11 +14,12 @@ from app.schemas.api import (
     ConversationDetailResponse,
     ConversationSummaryResponse,
     ConversationUpdateRequest,
+    GraphPathResponse,
     MessageResponse,
     RetrievedSourceResponse,
 )
 from app.services.file_processor import FileProcessor
-from app.services.rag_context import deserialize_sources
+from app.services.rag_context import deserialize_message_payload
 from app.services.rag_store import delete_chunks_for_conversation
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
@@ -75,6 +76,22 @@ def _to_attachment_response(att: Attachment) -> AttachmentResponse:
     )
 
 
+def _to_message_response(msg: Message) -> MessageResponse:
+    raw_sources, raw_paths = deserialize_message_payload(msg.sources_json)
+    return MessageResponse(
+        id=msg.id,
+        conversation_id=msg.conversation_id,
+        role=msg.role,
+        content=msg.content,
+        model_used=msg.model_used,
+        fallback_from=msg.fallback_from,
+        created_at=msg.created_at,
+        attachments=[_to_attachment_response(att) for att in msg.attachments],
+        sources=[RetrievedSourceResponse(**item) for item in raw_sources],
+        graph_paths=[GraphPathResponse(**item) for item in raw_paths],
+    )
+
+
 def _to_detail(conv: Conversation) -> ConversationDetailResponse:
     ordered_messages = sorted(conv.messages, key=lambda m: (m.created_at, m.id))
     return ConversationDetailResponse(
@@ -85,23 +102,7 @@ def _to_detail(conv: Conversation) -> ConversationDetailResponse:
         model_id=conv.model_id,
         created_at=conv.created_at,
         updated_at=conv.updated_at,
-        messages=[
-            MessageResponse(
-                id=msg.id,
-                conversation_id=msg.conversation_id,
-                role=msg.role,
-                content=msg.content,
-                model_used=msg.model_used,
-                fallback_from=msg.fallback_from,
-                created_at=msg.created_at,
-                attachments=[_to_attachment_response(att) for att in msg.attachments],
-                sources=[
-                    RetrievedSourceResponse(**item)
-                    for item in deserialize_sources(msg.sources_json)
-                ],
-            )
-            for msg in ordered_messages
-        ],
+        messages=[_to_message_response(msg) for msg in ordered_messages],
     )
 
 

@@ -1,6 +1,12 @@
-import type { AttachmentItem, KnowledgeDocument, RetrievedSource } from "../types/chat";
+import type {
+  AttachmentItem,
+  GraphPathItem,
+  KnowledgeDocument,
+  RetrievedSource,
+} from "../types/chat";
 
 export const RAG_STORAGE_KEY = "marianne_use_rag";
+export const RETRIEVAL_MODE_STORAGE_KEY = "marianne_retrieval_mode";
 
 export function inferMimeTypeFromFilename(filename: string): string {
   const lower = filename.toLowerCase();
@@ -17,10 +23,20 @@ export function formatEmbeddingStatus(status: string): string {
 }
 
 export function formatRetrievalMode(mode: string): string {
+  if (mode === "graph_bridge") return "Pont graphe";
   return mode === "hybrid" || mode === "dense" ? "Hybride" : "BM25";
 }
 
-export function resolveSourcesRetrievalLabel(sources: RetrievedSource[]): string {
+export function resolveSourcesRetrievalLabel(
+  sources: RetrievedSource[],
+  graphPaths: GraphPathItem[] = []
+): string {
+  if (
+    graphPaths.length > 0 ||
+    sources.some((source) => source.retrieval_mode === "graph_bridge")
+  ) {
+    return "GraphRAG";
+  }
   const usesDense = sources.some(
     (source) => source.retrieval_mode === "hybrid" || source.retrieval_mode === "dense"
   );

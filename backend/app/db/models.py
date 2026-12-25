@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -133,3 +133,69 @@ class DocumentChunk(Base):
     )
 
     attachment: Mapped["Attachment"] = relationship(back_populates="chunks")
+
+
+class GraphEntity(Base):
+    __tablename__ = "graph_entities"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    client_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    attachment_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("attachments.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        index=True,
+        nullable=True,
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    canonical_name: Mapped[str] = mapped_column(String(200), index=True, nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(24), default="entity", nullable=False)
+    chunk_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    mention_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+
+class GraphEdge(Base):
+    __tablename__ = "graph_edges"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    client_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    attachment_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("attachments.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        index=True,
+        nullable=True,
+    )
+    source_entity_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("graph_entities.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    target_entity_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("graph_entities.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    relation: Mapped[str] = mapped_column(String(32), nullable=False)
+    weight: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    evidence_chunk_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    evidence_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    evidence_excerpt: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )

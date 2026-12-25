@@ -7,6 +7,7 @@ import type {
   KnowledgeDocument,
   ModelsCatalog,
   Persona,
+  RetrievalMode,
 } from "../types/chat";
 import { getClientId } from "./clientId";
 import { consumeSseResponse, type SseHandlers } from "./sse";
@@ -231,6 +232,7 @@ export async function streamConversationMessage(
     system_prompt?: string | null;
     replace_message_id?: string | null;
     use_rag?: boolean;
+    retrieval_mode?: RetrievalMode;
   },
   handlers: SseHandlers,
   signal?: AbortSignal
@@ -260,6 +262,7 @@ export async function regenerateConversationMessage(
     persona_id?: string;
     system_prompt?: string | null;
     use_rag?: boolean;
+    retrieval_mode?: RetrievalMode;
   },
   handlers: SseHandlers,
   signal?: AbortSignal

@@ -47,6 +47,8 @@ export interface KnowledgeDocument {
   created_at: string;
 }
 
+export type RetrievalMode = "off" | "rag" | "graphrag";
+
 export interface RetrievedSource {
   index: number;
   chunk_id: string;
@@ -56,6 +58,19 @@ export interface RetrievedSource {
   excerpt: string;
   score: number;
   retrieval_mode: string;
+}
+
+export interface GraphPathItem {
+  source_entity: string;
+  relation: string;
+  target_entity: string;
+  hop: number;
+  weight: number;
+  attachment_id: string;
+  filename: string;
+  evidence_chunk_id: string;
+  evidence_page: number | null;
+  evidence_excerpt: string;
 }
 
 export interface AttachmentTextPayload {
@@ -83,6 +98,7 @@ export interface ChatMessage {
   created_at: string;
   attachments: AttachmentItem[];
   sources?: RetrievedSource[];
+  graph_paths?: GraphPathItem[];
   isStreaming?: boolean;
 }
 
@@ -116,6 +132,7 @@ export interface StreamMetaPayload {
 
 export interface StreamSourcesPayload {
   sources: RetrievedSource[];
+  graph_paths?: GraphPathItem[];
 }
 
 export interface StreamTokenPayload {

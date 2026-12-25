@@ -9,6 +9,7 @@ import anyio
 from app.db.database import DatabaseManager
 from app.db.models import Conversation, Message, utc_now
 from app.services.file_processor import FileProcessor
+from app.services.graph_paths import GraphPath
 from app.services.llm_client import (
     ChatAttachment,
     ChatMessage,
@@ -39,6 +40,7 @@ class AssistantStreamContext:
     should_auto_title: bool
     first_user_prompt: str
     sources: list[RetrievedSource] = field(default_factory=list)
+    graph_paths: list[GraphPath] = field(default_factory=list)
 
 
 @dataclass
@@ -121,7 +123,11 @@ async def _persist_assistant_message(
                 content=content,
                 model_used=state.model_used,
                 fallback_from=state.fallback_from,
-                sources_json=serialize_sources(ctx.sources) if ctx.sources else None,
+                sources_json=(
+                    serialize_sources(ctx.sources, ctx.graph_paths)
+                    if (ctx.sources or ctx.graph_paths)
+                    else None
+                ),
             )
             session.add(assistant_msg)
             conv.updated_at = utc_now()
@@ -181,10 +187,13 @@ async def stream_assistant_response(ctx: AssistantStreamContext) -> AsyncIterato
             frame = _format_stream_event(ctx, state, event)
             if frame is not None:
                 yield frame
-                if isinstance(event, StreamMetaEvent) and ctx.sources:
+                if isinstance(event, StreamMetaEvent) and (ctx.sources or ctx.graph_paths):
                     yield format_sse(
                         "sources",
-                        {"sources": [source.to_public_dict() for source in ctx.sources]},
+                        {
+                            "sources": [source.to_public_dict() for source in ctx.sources],
+                            "graph_paths": [path.to_public_dict() for path in ctx.graph_paths],
+                        },
                     )
 
         await _persist_assistant_message(ctx, state)
