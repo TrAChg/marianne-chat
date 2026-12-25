@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   ConversationSummary,
   FallbackNotice,
+  RetrievedSource,
   StreamDonePayload,
   StreamMetaPayload,
 } from "../types/chat";
@@ -45,6 +46,14 @@ function applyMetaToMessages(
     }
     return m;
   });
+}
+
+function applySourcesToMessages(
+  prev: ChatMessage[],
+  assistantId: string,
+  sources: RetrievedSource[]
+): ChatMessage[] {
+  return prev.map((m) => (m.id === assistantId ? { ...m, sources } : m));
 }
 
 function applyTokenToMessages(
@@ -146,6 +155,12 @@ function buildStreamHandlers(
       }
       config.setMessages((prev) =>
         applyMetaToMessages(prev, prevAssistantId, prevUserId, meta)
+      );
+    },
+    onSources: ({ sources }) => {
+      if (!config.isCurrentStream()) return;
+      config.setMessages((prev) =>
+        applySourcesToMessages(prev, state.currentAssistantId, sources)
       );
     },
     onToken: ({ text }) => {

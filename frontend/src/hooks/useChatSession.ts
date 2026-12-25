@@ -128,7 +128,12 @@ function useSessionCoreState() {
   };
 }
 
-export function useChatSession() {
+export interface UseChatSessionOptions {
+  useRag?: boolean;
+}
+
+export function useChatSession(options: UseChatSessionOptions = {}) {
+  const defaultUseRag = options.useRag ?? true;
   const core = useSessionCoreState();
   const isFirstSearchEffectRef = useRef(true);
 
@@ -165,6 +170,7 @@ export function useChatSession() {
       selectedModelId: core.state.selectedModelId,
       selectedPersonaId: core.state.selectedPersonaId,
       customSystemPrompt: core.state.customSystemPrompt,
+      useRag: defaultUseRag,
       pendingAttachments: core.state.pendingAttachments,
       messagesRef: core.messagesRef,
       fallbackNoticeRef: core.fallbackNoticeRef,
@@ -178,6 +184,7 @@ export function useChatSession() {
       core.state.selectedModelId,
       core.state.selectedPersonaId,
       core.state.customSystemPrompt,
+      defaultUseRag,
       core.state.pendingAttachments,
       core.messagesRef,
       core.fallbackNoticeRef,

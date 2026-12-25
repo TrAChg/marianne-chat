@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Download,
   Moon,
   PanelLeftOpen,
@@ -30,6 +31,9 @@ interface TopBarProps {
   onPrint?: () => void;
   theme?: Theme;
   onToggleTheme?: () => void;
+  useRag?: boolean;
+  knowledgeDocCount?: number;
+  onToggleRag?: () => void;
 }
 
 export function TopBar({
@@ -51,6 +55,9 @@ export function TopBar({
   onPrint,
   theme = "light",
   onToggleTheme,
+  useRag = true,
+  knowledgeDocCount = 0,
+  onToggleRag,
 }: TopBarProps) {
   const [uncontrolledPromptOpen, setUncontrolledPromptOpen] = useState(false);
   const [promptDraft, setPromptDraft] = useState(customSystemPrompt);
@@ -166,6 +173,30 @@ export function TopBar({
             <SlidersHorizontal className="h-3.5 w-3.5" />
             <span>Prompt système</span>
           </button>
+
+          {onToggleRag && (
+            <button
+              type="button"
+              onClick={onToggleRag}
+              aria-pressed={useRag}
+              title={
+                useRag
+                  ? "Recherche documentaire (RAG Hybride) activée pour les requêtes"
+                  : "Recherche documentaire (RAG) désactivée"
+              }
+              className={`inline-flex h-8 items-center gap-1.5 rounded-[2px] px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                useRag
+                  ? "bg-[var(--mc-action-bg)] text-[var(--mc-action-ink)] hover:bg-[var(--mc-action-hover)]"
+                  : "bg-[var(--mc-surface)] text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-strong)] hover:text-[var(--mc-ink)]"
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{useRag ? "RAG · Actif" : "RAG · Inactif"}</span>
+              {knowledgeDocCount > 0 && (
+                <span className="font-mono text-[10px] opacity-80">({knowledgeDocCount})</span>
+              )}
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">

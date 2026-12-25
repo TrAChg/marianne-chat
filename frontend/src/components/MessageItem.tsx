@@ -1,8 +1,9 @@
 import { Check, Copy, Pencil, RotateCcw, X } from "lucide-react";
 import { useState } from "react";
-import type { AttachmentItem, ChatMessage } from "../types/chat";
+import type { AttachmentItem, ChatMessage, RetrievedSource } from "../types/chat";
 import { AttachmentChip } from "./AttachmentChip";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { SourceCitations } from "./SourceCitations";
 
 interface CopyMessageButtonProps {
   copied: boolean;
@@ -26,6 +27,7 @@ interface MessageItemProps {
   onEditUserMessage: (messageId: string, newContent: string, attachments: AttachmentItem[]) => void;
   onRegenerateAssistant: (messageId: string) => void;
   onPreviewAttachment?: (attachment: AttachmentItem) => void;
+  onOpenSource?: (source: RetrievedSource) => void;
 }
 
 export function MessageItem({
@@ -34,6 +36,7 @@ export function MessageItem({
   onEditUserMessage,
   onRegenerateAssistant,
   onPreviewAttachment,
+  onOpenSource,
 }: MessageItemProps) {
   const [copied, setCopied] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -161,6 +164,10 @@ export function MessageItem({
         {message.content ? <MarkdownRenderer content={message.content} /> : null}
         {message.isStreaming && <span className="mc-cursor" aria-label="Génération en cours" />}
       </div>
+
+      {message.sources && message.sources.length > 0 && (
+        <SourceCitations sources={message.sources} onOpenSource={onOpenSource} />
+      )}
 
       {(telemetryLabel || (!message.isStreaming && message.content)) && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">

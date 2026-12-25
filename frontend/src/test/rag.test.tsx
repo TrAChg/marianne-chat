@@ -1,0 +1,435 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import { resetClientIdCache } from "../lib/clientId";
+import { buildConversationMarkdown } from "../lib/exportConversation";
+import { RAG_STORAGE_KEY } from "../lib/knowledge";
+import type { KnowledgeDocument, ModelsCatalog, Persona, RetrievedSource } from "../types/chat";
+
+function createSseStream(chunks: string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+}
+
+const SAMPLE_MODELS: ModelsCatalog = {
+  default_model: "auto",
+  fallback_chain: ["gemini-3.5-flash-lite"],
+  flagship_models: [],
+  models: [
+    {
+      id: "gemini-3.5-flash-lite",
+      label: "Gemini 3.5 Flash-Lite",
+      short_label: "Flash-Lite 3.5",
+      tier: "balanced",
+      description: "Primary model",
+      quota_label: "500 RPD",
+      supports_multimodal: true,
+      supports_system_instruction: true,
+    },
+  ],
+};
+
+const SAMPLE_PERSONAS: Persona[] = [
+  {
+    id: "general",
+    name: "Assistant Général",
+    short_name: "Général",
+    description: "Réponses claires et concises",
+    system_prompt: "Default general prompt",
+  },
+];
+
+const DEMO_DOC: KnowledgeDocument = {
+  id: "kb-demo-1",
+  filename: "Guide_Marianne_Chat_Demo.md",
+  mime_type: "text/markdown",
+  size_bytes: 3420,
+  chunk_count: 5,
+  embedding_status: "indexed",
+  created_at: "2026-06-15T10:00:00.000Z",
+};
+
+const UPLOADED_DOC: KnowledgeDocument = {
+  id: "kb-user-1",
+  filename: "Circulaire_Budget.pdf",
+  mime_type: "application/pdf",
+  size_bytes: 12800,
+  chunk_count: 3,
+  embedding_status: "bm25_only",
+  created_at: "2026-06-15T10:05:00.000Z",
+};
+
+const SAMPLE_SOURCES: RetrievedSource[] = [
+  {
+    index: 1,
+    chunk_id: "chunk-1",
+    attachment_id: "kb-demo-1",
+    filename: "Guide_Marianne_Chat_Demo.md",
+    page_number: 2,
+    excerpt: "Marianne Chat enchaîne automatiquement plusieurs modèles en cas de HTTP 429.",
+    score: 0.0325,
+    retrieval_mode: "hybrid",
+  },
+  {
+    index: 2,
+    chunk_id: "chunk-2",
+    attachment_id: "kb-demo-1",
+    filename: "Guide_Marianne_Chat_Demo.md",
+    page_number: 3,
+    excerpt: "La recherche hybride combine SQLite FTS5 BM25 et gemini-embedding-001 via RRF.",
+    score: 0.0291,
+    retrieval_mode: "hybrid",
+  },
+];
+
+function stubBlobUrls(blobUrl = "blob:rag-doc") {
+  Object.defineProperty(URL, "createObjectURL", {
+    value: vi.fn(() => blobUrl),
+    configurable: true,
+  });
+  Object.defineProperty(URL, "revokeObjectURL", {
+    value: vi.fn(),
+    configurable: true,
+  });
+}
+
+function handleBaseRoutes(url: string): Response | null {
+  if (url.endsWith("/api/models")) {
+    return new Response(JSON.stringify(SAMPLE_MODELS), { status: 200 });
+  }
+  if (url.endsWith("/api/personas")) {
+    return new Response(JSON.stringify(SAMPLE_PERSONAS), { status: 200 });
+  }
+  return null;
+}
+
+describe("Hybrid RAG Knowledge Base, toggle, and clickable source citations", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetClientIdCache();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("loads the 1-click Demo Document, uploads a document, previews it, and deletes documents in Sidebar", async () => {
+    const user = userEvent.setup();
+    let docs: KnowledgeDocument[] = [];
+    const deletedIds: string[] = [];
+    stubBlobUrls("blob:kb-doc");
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const base = handleBaseRoutes(url);
+      if (base) return base;
+      if (url.endsWith("/api/conversations")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/knowledge") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify(docs), { status: 200 });
+      }
+      if (url.endsWith("/api/knowledge/demo") && init?.method === "POST") {
+        docs = [DEMO_DOC, ...docs.filter((d) => d.id !== DEMO_DOC.id)];
+        return new Response(JSON.stringify(DEMO_DOC), { status: 201 });
+      }
+      if (url.endsWith("/api/knowledge/upload") && init?.method === "POST") {
+        docs = [UPLOADED_DOC, ...docs];
+        return new Response(JSON.stringify(UPLOADED_DOC), { status: 201 });
+      }
+      if (url.includes("/api/knowledge/") && init?.method === "DELETE") {
+        const id = url.split("/api/knowledge/")[1];
+        deletedIds.push(id);
+        docs = docs.filter((d) => d.id !== id);
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith("/api/files/kb-demo-1/content")) {
+        return new Response("# Guide de référence Marianne Chat", {
+          status: 200,
+          headers: { "Content-Type": "text/markdown" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /Charger un document de démo/i }));
+
+    expect(await screen.findByText("Guide_Marianne_Chat_Demo.md")).toBeInTheDocument();
+    expect(screen.getByText("5 blocs · Hybride")).toBeInTheDocument();
+    expect(screen.getByTestId("kb-doc-count")).toHaveTextContent("1");
+
+    await user.click(screen.getByText("Guide_Marianne_Chat_Demo.md"));
+    expect(await screen.findByRole("dialog", { name: "Guide_Marianne_Chat_Demo.md" })).toBeInTheDocument();
+    expect(await screen.findByText("Guide de référence Marianne Chat")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Fermer l'aperçu" }));
+
+    fireEvent.change(screen.getByLabelText("Téléverser un document dans la base documentaire"), {
+      target: {
+        files: [new File(["%PDF-1.4"], "Circulaire_Budget.pdf", { type: "application/pdf" })],
+      },
+    });
+
+    expect(await screen.findByText("Circulaire_Budget.pdf")).toBeInTheDocument();
+    expect(screen.getByText("3 blocs · BM25")).toBeInTheDocument();
+    expect(screen.getByTestId("kb-doc-count")).toHaveTextContent("2");
+
+    await user.click(screen.getByRole("button", { name: "Supprimer Circulaire_Budget.pdf" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Circulaire_Budget.pdf")).not.toBeInTheDocument();
+    });
+    expect(deletedIds).toEqual(["kb-user-1"]);
+    expect(screen.getByTestId("kb-doc-count")).toHaveTextContent("1");
+  });
+
+  it("toggles use_rag, persists in localStorage, streams SSE sources, expands excerpt, and opens full document modal", async () => {
+    const user = userEvent.setup();
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    const regenPayloads: Array<Record<string, unknown>> = [];
+    const nowIso = "2026-06-15T10:10:00.000Z";
+    stubBlobUrls("blob:source-doc");
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const base = handleBaseRoutes(url);
+      if (base) return base;
+      if (url.endsWith("/api/knowledge")) {
+        return new Response(JSON.stringify([DEMO_DOC]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "conv-rag",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: nowIso,
+            updated_at: nowIso,
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-rag/messages/stream")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        sentPayloads.push(body);
+        const frames = [
+          'event: meta\ndata: {"conversation_id":"conv-rag","user_message_id":"u-1","assistant_message_id":"a-1","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+          ...(body.use_rag !== false
+            ? [`event: sources\ndata: ${JSON.stringify({ sources: SAMPLE_SOURCES })}\n\n`]
+            : []),
+          'event: token\ndata: {"text":"Le repli multi-modèles gère les erreurs 429 [1] et RRF [2]."}\n\n',
+          'event: done\ndata: {"conversation_id":"conv-rag","message_id":"a-1","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n',
+        ];
+        return new Response(createSseStream(frames), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      if (url.endsWith("/api/conversations/conv-rag/messages/a-1/regenerate")) {
+        regenPayloads.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response(
+          createSseStream([
+            'event: meta\ndata: {"conversation_id":"conv-rag","user_message_id":"u-1","assistant_message_id":"a-2","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+            'event: token\ndata: {"text":"Réponse régénérée sans RAG."}\n\n',
+            'event: done\ndata: {"conversation_id":"conv-rag","message_id":"a-2","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n',
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      if (url.endsWith("/api/files/kb-demo-1/content")) {
+        return new Response("# Contenu complet du guide démo", {
+          status: 200,
+          headers: { "Content-Type": "text/markdown" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    render(<App />);
+
+    const ragToggle = await screen.findByRole("button", { name: /RAG · Actif/i });
+    expect(ragToggle).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(ragToggle).toHaveTextContent("(1)"));
+
+    await user.type(screen.getByLabelText("Message à envoyer"), "Comment fonctionne le RAG ?{Enter}");
+    expect(await screen.findByText(/Le repli multi-modèles gère les erreurs 429/)).toBeInTheDocument();
+    expect(sentPayloads[0]?.use_rag).toBe(true);
+
+    const citationOne = await screen.findByRole("button", {
+      name: /\[1\].*Guide_Marianne_Chat_Demo\.md.*p\. 2/i,
+    });
+    expect(citationOne).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(citationOne);
+    expect(citationOne).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/Marianne Chat enchaîne automatiquement plusieurs modèles/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Ouvrir le document/i }));
+    expect(await screen.findByRole("dialog", { name: "Guide_Marianne_Chat_Demo.md" })).toBeInTheDocument();
+    expect(await screen.findByText("Contenu complet du guide démo")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Fermer l'aperçu" }));
+
+    await user.click(ragToggle);
+    expect(screen.getByRole("button", { name: /RAG · Inactif/i })).toHaveAttribute("aria-pressed", "false");
+    expect(window.localStorage.getItem(RAG_STORAGE_KEY)).toBe("false");
+
+    await user.click(screen.getByRole("button", { name: "Régénérer la réponse" }));
+    expect(await screen.findByText("Réponse régénérée sans RAG.")).toBeInTheDocument();
+    expect(regenPayloads[0]?.use_rag).toBe(false);
+  });
+
+  it("renders persisted sources when loading an existing conversation and includes them in Markdown export", async () => {
+    const user = userEvent.setup();
+    const nowIso = "2026-06-15T11:00:00.000Z";
+    const savedConv = {
+      id: "conv-saved-rag",
+      title: "Architecture RAG",
+      persona_id: "general",
+      system_prompt: null,
+      model_id: "auto",
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const base = handleBaseRoutes(url);
+      if (base) return base;
+      if (url.endsWith("/api/knowledge")) {
+        return new Response(JSON.stringify([DEMO_DOC]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations")) {
+        return new Response(JSON.stringify([savedConv]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations/conv-saved-rag")) {
+        return new Response(
+          JSON.stringify({
+            ...savedConv,
+            messages: [
+              {
+                id: "u-persisted",
+                conversation_id: savedConv.id,
+                role: "user",
+                content: "Explique la fusion RRF.",
+                created_at: nowIso,
+                attachments: [],
+              },
+              {
+                id: "a-persisted",
+                conversation_id: savedConv.id,
+                role: "assistant",
+                content: "La fusion RRF combine BM25 et embeddings denses [2].",
+                model_used: "gemini-3.5-flash-lite",
+                created_at: nowIso,
+                attachments: [],
+                sources: [SAMPLE_SOURCES[1]],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Architecture RAG" }));
+    expect(await screen.findByText(/La fusion RRF combine BM25 et embeddings denses/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /\[2\].*Guide_Marianne_Chat_Demo\.md.*p\. 3/i }));
+    expect(screen.getByText(/La recherche hybride combine SQLite FTS5 BM25/)).toBeInTheDocument();
+
+    const exported = buildConversationMarkdown({
+      title: "Architecture RAG",
+      messages: [
+        {
+          id: "a-persisted",
+          conversation_id: savedConv.id,
+          role: "assistant",
+          content: "La fusion RRF combine BM25 et embeddings denses [2].",
+          model_used: "gemini-3.5-flash-lite",
+          created_at: nowIso,
+          attachments: [],
+          sources: [SAMPLE_SOURCES[1]],
+        },
+      ],
+    });
+    expect(exported).toContain("**Sources :**");
+    expect(exported).toContain(
+      "- [2] `Guide_Marianne_Chat_Demo.md` · p. 3 (Hybride) — La recherche hybride combine SQLite FTS5 BM25"
+    );
+  });
+
+  it("loads the demo document and starts a RAG chat from the WelcomeScreen quickstart button", async () => {
+    const user = userEvent.setup();
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    const nowIso = "2026-06-15T12:00:00.000Z";
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const base = handleBaseRoutes(url);
+      if (base) return base;
+      if (url.endsWith("/api/knowledge") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/knowledge/demo") && init?.method === "POST") {
+        return new Response(JSON.stringify(DEMO_DOC), { status: 201 });
+      }
+      if (url.endsWith("/api/conversations") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "conv-demo-quick",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: nowIso,
+            updated_at: nowIso,
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-demo-quick/messages/stream")) {
+        sentPayloads.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response(
+          createSseStream([
+            'event: meta\ndata: {"conversation_id":"conv-demo-quick","user_message_id":"u-q","assistant_message_id":"a-q","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+            `event: sources\ndata: ${JSON.stringify({ sources: [SAMPLE_SOURCES[0]] })}\n\n`,
+            'event: token\ndata: {"text":"Synthèse du guide démo [1]."}\n\n',
+            'event: done\ndata: {"conversation_id":"conv-demo-quick","message_id":"a-q","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n',
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /Tester le RAG avec le guide démo/i }));
+
+    expect(await screen.findByText("Synthèse du guide démo [1].")).toBeInTheDocument();
+    expect(screen.getByTestId("kb-doc-count")).toHaveTextContent("1");
+    expect(sentPayloads[0]?.use_rag).toBe(true);
+    expect(
+      screen.getByRole("button", { name: /\[1\].*Guide_Marianne_Chat_Demo\.md.*p\. 2/i })
+    ).toBeInTheDocument();
+  });
+});

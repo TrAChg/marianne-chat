@@ -2,14 +2,20 @@ import { RotateCw, X } from "lucide-react";
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { AttachmentPreviewModal } from "./components/AttachmentPreviewModal";
 import { Composer } from "./components/Composer";
+import type { KnowledgeBasePanelProps } from "./components/KnowledgeBasePanel";
 import { MessageList } from "./components/MessageList";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { useChatSession } from "./hooks/useChatSession";
+import { useKnowledgeBase } from "./hooks/useKnowledgeBase";
 import { useTheme } from "./hooks/useTheme";
 import { downloadConversationMarkdown } from "./lib/exportConversation";
-import type { AttachmentItem } from "./types/chat";
+import { knowledgeDocumentToAttachment, sourceToAttachment } from "./lib/knowledge";
+import type { AttachmentItem, RetrievedSource } from "./types/chat";
+
+const DEMO_RAG_PROMPT =
+  "Résume le moteur RAG hybride et la chaîne de secours multi-modèles de Marianne Chat en citant tes sources.";
 
 interface KeyboardShortcutOptions {
   isSidebarOpen: boolean;
@@ -197,6 +203,95 @@ function PrintTranscriptHeader({ title, personaName }: PrintTranscriptHeaderProp
   );
 }
 
+function buildKnowledgeBaseProps(
+  knowledge: ReturnType<typeof useKnowledgeBase>,
+  isWakingBackend: boolean,
+  onPreviewDocument: (attachment: AttachmentItem) => void
+): KnowledgeBasePanelProps {
+  return {
+    documents: knowledge.documents,
+    isLoading: knowledge.isLoading,
+    isUploading: knowledge.isUploading,
+    isLoadingDemo: knowledge.isLoadingDemo,
+    error: knowledge.error,
+    disabled: isWakingBackend,
+    onUploadDocument: (file) => {
+      void knowledge.uploadDocument(file);
+    },
+    onLoadDemoDocument: () => {
+      void knowledge.loadDemoDocument();
+    },
+    onRemoveDocument: (id) => {
+      void knowledge.removeDocument(id);
+    },
+    onPreviewDocument,
+    onDismissError: knowledge.dismissError,
+  };
+}
+
+interface ChatCanvasProps {
+  session: ReturnType<typeof useChatSession>;
+  knowledge: ReturnType<typeof useKnowledgeBase>;
+  conversationTitle: string;
+  activePersonaName?: string;
+  hasExportableMessages: boolean;
+  onTryDemoRag: () => void;
+  onPreviewAttachment: (attachment: AttachmentItem) => void;
+  onOpenSource: (source: RetrievedSource) => void;
+}
+
+function ChatCanvas({
+  session,
+  knowledge,
+  conversationTitle,
+  activePersonaName,
+  hasExportableMessages,
+  onTryDemoRag,
+  onPreviewAttachment,
+  onOpenSource,
+}: ChatCanvasProps) {
+  return (
+    <div className="mc-print-scroll flex flex-1 flex-col overflow-y-auto">
+      {hasExportableMessages && (
+        <PrintTranscriptHeader title={conversationTitle} personaName={activePersonaName} />
+      )}
+
+      {session.isLoadingConversation ? (
+        <div className="mx-auto flex w-full max-w-[760px] flex-1 items-center justify-center px-6 text-xs text-[var(--mc-ink-muted)]">
+          Chargement de la conversation…
+        </div>
+      ) : session.messages.length === 0 ? (
+        <WelcomeScreen
+          disabled={session.isWakingBackend}
+          onSelectPrompt={(prompt) => {
+            void session.sendMessage(prompt, { useRag: knowledge.useRag });
+          }}
+          showDemoRagAction={knowledge.documents.length === 0}
+          isLoadingDemoRag={knowledge.isLoadingDemo}
+          onTryDemoRag={onTryDemoRag}
+        />
+      ) : (
+        <MessageList
+          messages={session.messages}
+          isStreaming={session.isStreaming}
+          onEditUserMessage={(messageId, newContent, attachments) => {
+            void session.sendMessage(newContent, {
+              replaceMessageId: messageId,
+              attachmentsOverride: attachments,
+              useRag: knowledge.useRag,
+            });
+          }}
+          onRegenerateAssistant={(messageId) => {
+            void session.regenerateReply(messageId, { useRag: knowledge.useRag });
+          }}
+          onPreviewAttachment={onPreviewAttachment}
+          onOpenSource={onOpenSource}
+        />
+      )}
+    </div>
+  );
+}
+
 export function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 768 : true
@@ -207,6 +302,10 @@ export function App() {
 
   const { theme, toggleTheme } = useTheme();
   const session = useChatSession();
+  const knowledge = useKnowledgeBase({
+    isWakingBackend: session.isWakingBackend,
+    isBackendReady: Boolean(session.modelsCatalog),
+  });
 
   useAppKeyboardShortcuts({
     isSidebarOpen,
@@ -230,6 +329,23 @@ export function App() {
       modelId: session.selectedModelId,
       messages: session.messages,
     });
+  };
+
+  const handleOpenSource = (source: RetrievedSource) => {
+    const knownAttachments = [
+      ...knowledge.documents.map(knowledgeDocumentToAttachment),
+      ...session.messages.flatMap((m) => m.attachments),
+    ];
+    setPreviewAttachment(sourceToAttachment(source, knownAttachments));
+  };
+
+  const handleTryDemoRag = async () => {
+    const doc = await knowledge.loadDemoDocument();
+    if (!doc) return;
+    if (!knowledge.useRag) {
+      knowledge.setUseRag(true);
+    }
+    void session.sendMessage(DEMO_RAG_PROMPT, { useRag: true });
   };
 
   return (
@@ -266,6 +382,11 @@ export function App() {
           void session.removeConversation(id);
         }}
         onClose={() => setIsSidebarOpen(false)}
+        knowledgeBase={buildKnowledgeBaseProps(
+          knowledge,
+          session.isWakingBackend,
+          setPreviewAttachment
+        )}
       />
 
       <main className="flex min-w-0 flex-1 flex-col bg-[var(--mc-canvas)]">
@@ -294,6 +415,9 @@ export function App() {
           onPrint={() => window.print()}
           theme={theme}
           onToggleTheme={toggleTheme}
+          useRag={knowledge.useRag}
+          knowledgeDocCount={knowledge.documents.length}
+          onToggleRag={() => knowledge.setUseRag(!knowledge.useRag)}
         />
 
         <StatusBanners
@@ -306,39 +430,18 @@ export function App() {
           onDismissError={session.dismissError}
         />
 
-        <div className="mc-print-scroll flex flex-1 flex-col overflow-y-auto">
-          {hasExportableMessages && (
-            <PrintTranscriptHeader title={conversationTitle} personaName={activePersona?.name} />
-          )}
-
-          {session.isLoadingConversation ? (
-            <div className="mx-auto flex w-full max-w-[760px] flex-1 items-center justify-center px-6 text-xs text-[var(--mc-ink-muted)]">
-              Chargement de la conversation…
-            </div>
-          ) : session.messages.length === 0 ? (
-            <WelcomeScreen
-              disabled={session.isWakingBackend}
-              onSelectPrompt={(prompt) => {
-                void session.sendMessage(prompt);
-              }}
-            />
-          ) : (
-            <MessageList
-              messages={session.messages}
-              isStreaming={session.isStreaming}
-              onEditUserMessage={(messageId, newContent, attachments) => {
-                void session.sendMessage(newContent, {
-                  replaceMessageId: messageId,
-                  attachmentsOverride: attachments,
-                });
-              }}
-              onRegenerateAssistant={(messageId) => {
-                void session.regenerateReply(messageId);
-              }}
-              onPreviewAttachment={setPreviewAttachment}
-            />
-          )}
-        </div>
+        <ChatCanvas
+          session={session}
+          knowledge={knowledge}
+          conversationTitle={conversationTitle}
+          activePersonaName={activePersona?.name}
+          hasExportableMessages={hasExportableMessages}
+          onTryDemoRag={() => {
+            void handleTryDemoRag();
+          }}
+          onPreviewAttachment={setPreviewAttachment}
+          onOpenSource={handleOpenSource}
+        />
 
         <Composer
           attachments={session.pendingAttachments}
@@ -346,7 +449,7 @@ export function App() {
           isStreaming={session.isStreaming}
           isBackendWaking={session.isWakingBackend}
           onSend={(content) => {
-            void session.sendMessage(content);
+            void session.sendMessage(content, { useRag: knowledge.useRag });
           }}
           onStop={session.stopStreaming}
           onUploadFiles={(files) => {

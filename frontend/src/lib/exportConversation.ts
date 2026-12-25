@@ -1,5 +1,6 @@
 import type { ChatMessage } from "../types/chat";
 import { formatFileSize } from "./dates";
+import { formatRetrievalMode } from "./knowledge";
 
 export interface ExportConversationOptions {
   title: string;
@@ -81,6 +82,19 @@ export function buildConversationMarkdown({
     }
 
     lines.push(msg.content.trim(), "");
+
+    if (msg.sources && msg.sources.length > 0) {
+      lines.push("**Sources :**");
+      for (const source of msg.sources) {
+        const pageSuffix =
+          typeof source.page_number === "number" ? ` · p. ${source.page_number}` : "";
+        const modeLabel = formatRetrievalMode(source.retrieval_mode);
+        lines.push(
+          `- [${source.index}] \`${source.filename}\`${pageSuffix} (${modeLabel}) — ${source.excerpt}`
+        );
+      }
+      lines.push("");
+    }
 
     if (index < exportableMessages.length - 1) {
       lines.push("---", "");

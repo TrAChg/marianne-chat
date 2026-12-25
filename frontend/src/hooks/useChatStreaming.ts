@@ -13,6 +13,7 @@ export interface UseChatStreamingParams {
   selectedModelId: string;
   selectedPersonaId: string;
   customSystemPrompt: string;
+  useRag: boolean;
   pendingAttachments: AttachmentItem[];
   messagesRef: MutableRefObject<ChatMessage[]>;
   fallbackNoticeRef: MutableRefObject<FallbackNotice | null>;
@@ -29,6 +30,11 @@ export interface UseChatStreamingParams {
 interface SendMessageOptions {
   replaceMessageId?: string;
   attachmentsOverride?: AttachmentItem[];
+  useRag?: boolean;
+}
+
+interface RegenerateReplyOptions {
+  useRag?: boolean;
 }
 
 function acquireStreamSlot(params: UseChatStreamingParams) {
@@ -196,6 +202,7 @@ async function performSendMessage(
             persona_id: params.selectedPersonaId,
             system_prompt: params.customSystemPrompt.trim() || null,
             replace_message_id: options?.replaceMessageId ?? null,
+            use_rag: options?.useRag ?? params.useRag,
           },
           handlers,
           controller.signal
@@ -209,6 +216,7 @@ async function performSendMessage(
 
 async function performRegenerateReply(
   assistantMessageId: string,
+  options: RegenerateReplyOptions | undefined,
   params: UseChatStreamingParams
 ): Promise<void> {
   const conversationId = params.activeConversationId;
@@ -259,6 +267,7 @@ async function performRegenerateReply(
             model_id: params.selectedModelId,
             persona_id: params.selectedPersonaId,
             system_prompt: params.customSystemPrompt.trim() || null,
+            use_rag: options?.useRag ?? params.useRag,
           },
           handlers,
           controller.signal
@@ -291,7 +300,8 @@ export function useChatStreaming(params: UseChatStreamingParams) {
   );
 
   const regenerateReply = useCallback(
-    (assistantMessageId: string) => performRegenerateReply(assistantMessageId, params),
+    (assistantMessageId: string, options?: RegenerateReplyOptions) =>
+      performRegenerateReply(assistantMessageId, options, params),
     [params]
   );
 

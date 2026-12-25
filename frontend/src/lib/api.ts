@@ -4,6 +4,7 @@ import type {
   ConversationDetail,
   ConversationSummary,
   HealthStatus,
+  KnowledgeDocument,
   ModelsCatalog,
   Persona,
 } from "../types/chat";
@@ -195,6 +196,31 @@ export function fetchAttachmentText(
   );
 }
 
+export function fetchKnowledgeDocuments(signal?: AbortSignal): Promise<KnowledgeDocument[]> {
+  return requestJson<KnowledgeDocument[]>("/api/knowledge", { signal });
+}
+
+export function uploadKnowledgeDocument(file: File): Promise<KnowledgeDocument> {
+  const form = new FormData();
+  form.append("file", file);
+  return requestJson<KnowledgeDocument>("/api/knowledge/upload", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function loadDemoKnowledgeDocument(): Promise<KnowledgeDocument> {
+  return requestJson<KnowledgeDocument>("/api/knowledge/demo", {
+    method: "POST",
+  });
+}
+
+export function deleteKnowledgeDocument(id: string): Promise<void> {
+  return requestJson<void>(`/api/knowledge/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
 export async function streamConversationMessage(
   conversationId: string,
   payload: {
@@ -204,6 +230,7 @@ export async function streamConversationMessage(
     persona_id?: string;
     system_prompt?: string | null;
     replace_message_id?: string | null;
+    use_rag?: boolean;
   },
   handlers: SseHandlers,
   signal?: AbortSignal
@@ -232,6 +259,7 @@ export async function regenerateConversationMessage(
     model_id?: string;
     persona_id?: string;
     system_prompt?: string | null;
+    use_rag?: boolean;
   },
   handlers: SseHandlers,
   signal?: AbortSignal
