@@ -1,6 +1,4 @@
-from typing import Any
-
-from sqlalchemy import bindparam, delete, or_, select, text, update
+from sqlalchemy import and_, bindparam, delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Attachment, DocumentChunk, new_uuid
@@ -249,18 +247,10 @@ async def retrieve_hybrid(
     client_id: str,
     conversation_id: str,
     query: str,
-    attachment_ids: list[str] | None = None,
     top_k: int = 5,
 ) -> list[RetrievedSource]:
     if not query.strip() or top_k <= 0:
         return []
-
-    scope_clauses: list[Any] = [
-        DocumentChunk.is_knowledge_base.is_(True),
-        DocumentChunk.conversation_id == conversation_id,
-    ]
-    if attachment_ids:
-        scope_clauses.append(DocumentChunk.attachment_id.in_(attachment_ids))
 
     stmt = (
         select(DocumentChunk, Attachment.filename)
@@ -268,7 +258,13 @@ async def retrieve_hybrid(
         .where(
             DocumentChunk.client_id == client_id,
             Attachment.client_id == client_id,
-            or_(*scope_clauses),
+            or_(
+                DocumentChunk.is_knowledge_base.is_(True),
+                and_(
+                    DocumentChunk.conversation_id == conversation_id,
+                    Attachment.message_id.is_not(None),
+                ),
+            ),
         )
     )
     rows = list((await db.execute(stmt)).all())

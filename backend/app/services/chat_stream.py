@@ -58,15 +58,16 @@ async def build_chat_messages(
     messages: list[Message],
     file_processor: FileProcessor,
     *,
-    omit_indexed_doc_payloads: bool = False,
+    omitted_attachment_ids: set[str] | None = None,
 ) -> list[ChatMessage]:
     ordered = sorted(messages, key=lambda m: (m.created_at, m.id))
+    omitted_ids = omitted_attachment_ids or set()
     result: list[ChatMessage] = []
     for msg in ordered:
         chat_attachments: list[ChatAttachment] = []
         for att in msg.attachments:
             is_indexed_doc = (
-                omit_indexed_doc_payloads
+                att.id in omitted_ids
                 and att.chunk_count > 0
                 and not att.mime_type.startswith("image/")
             )

@@ -6,12 +6,12 @@ DEFAULT_CHUNK_OVERLAP = 120
 DEFAULT_MAX_CHUNKS = 150
 
 _PAGE_MARKER_RE = re.compile(r"(?m)^[ \t]*\[Page\s+(\d+)\][ \t]*$")
-_SPLIT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\n{2,}"),
-    re.compile(r"\n(?=#{1,6}\s)"),
-    re.compile(r"\n+"),
-    re.compile(r"(?<=[.!?…])\s+"),
-    re.compile(r"\s+"),
+_SPLIT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\n{2,}"), "\n\n"),
+    (re.compile(r"\n(?=#{1,6}\s)"), "\n"),
+    (re.compile(r"\n+"), "\n"),
+    (re.compile(r"(?<=[.!?…])\s+"), " "),
+    (re.compile(r"\s+"), " "),
 )
 
 
@@ -44,25 +44,35 @@ def _split_into_page_sections(text: str) -> list[tuple[int | None, str]]:
     return sections
 
 
-def _split_oversized(text: str, max_len: int, depth: int = 0) -> list[str]:
+def _split_oversized(
+    text: str,
+    max_len: int,
+    depth: int = 0,
+    leading_sep: str = "",
+) -> list[tuple[str, str]]:
     stripped = text.strip()
     if not stripped:
         return []
     if len(stripped) <= max_len:
-        return [stripped]
-    if depth >= len(_SPLIT_PATTERNS):
-        return [stripped[i : i + max_len] for i in range(0, len(stripped), max_len)]
+        return [(leading_sep, stripped)]
+    if depth >= len(_SPLIT_RULES):
+        return [
+            (leading_sep if idx == 0 else "", stripped[i : i + max_len])
+            for idx, i in enumerate(range(0, len(stripped), max_len))
+        ]
 
-    parts = [p.strip() for p in _SPLIT_PATTERNS[depth].split(stripped) if p.strip()]
+    pattern, join_sep = _SPLIT_RULES[depth]
+    parts = [p.strip() for p in pattern.split(stripped) if p.strip()]
     if len(parts) <= 1:
-        return _split_oversized(stripped, max_len, depth + 1)
+        return _split_oversized(stripped, max_len, depth + 1, leading_sep)
 
-    units: list[str] = []
-    for part in parts:
+    units: list[tuple[str, str]] = []
+    for idx, part in enumerate(parts):
+        part_sep = leading_sep if idx == 0 else join_sep
         if len(part) <= max_len:
-            units.append(part)
+            units.append((part_sep, part))
         else:
-            units.extend(_split_oversized(part, max_len, depth + 1))
+            units.extend(_split_oversized(part, max_len, depth + 1, part_sep))
     return units
 
 
@@ -78,26 +88,30 @@ def _extract_overlap_tail(text: str, max_overlap: int) -> str:
     return tail.strip()
 
 
-def _pack_units(units: list[str], chunk_size: int, chunk_overlap: int) -> list[str]:
+def _pack_units(
+    units: list[tuple[str, str]],
+    chunk_size: int,
+    chunk_overlap: int,
+) -> list[str]:
     effective_overlap = min(chunk_overlap, max(0, chunk_size // 3))
     chunks: list[str] = []
     current = ""
 
-    for unit in units:
+    for sep, unit in units:
         if not current:
             current = unit
             continue
 
-        candidate = f"{current}\n\n{unit}"
+        candidate = f"{current}{sep}{unit}"
         if len(candidate) <= chunk_size:
             current = candidate
             continue
 
         chunks.append(current)
-        room = chunk_size - len(unit) - 2
+        room = chunk_size - len(unit) - len(sep)
         overlap_budget = min(effective_overlap, room)
         tail = _extract_overlap_tail(current, overlap_budget)
-        current = f"{tail}\n\n{unit}" if tail else unit
+        current = f"{tail}{sep}{unit}" if tail else unit
 
     if current:
         chunks.append(current)

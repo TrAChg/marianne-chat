@@ -166,12 +166,17 @@ async def load_demo_knowledge_document(
     embedding_service: EmbeddingService = Depends(get_embedding_service),
     settings: Settings = Depends(get_settings_dep),
 ) -> KnowledgeDocumentResponse:
-    stmt = select(Attachment).where(
-        Attachment.client_id == client_id,
-        Attachment.is_knowledge_base.is_(True),
-        Attachment.filename == DEMO_DOC_FILENAME,
+    stmt = (
+        select(Attachment)
+        .where(
+            Attachment.client_id == client_id,
+            Attachment.is_knowledge_base.is_(True),
+            Attachment.filename == DEMO_DOC_FILENAME,
+        )
+        .order_by(Attachment.created_at.desc(), Attachment.id.desc())
+        .limit(1)
     )
-    existing = (await db.execute(stmt)).scalar_one_or_none()
+    existing = (await db.execute(stmt)).scalars().first()
     if existing is not None:
         response.status_code = status.HTTP_200_OK
         return _to_knowledge_response(existing)

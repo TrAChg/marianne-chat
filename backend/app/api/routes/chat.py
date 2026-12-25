@@ -164,7 +164,6 @@ class _RagPromptRequest:
     base_system_prompt: str
     use_rag: bool
     top_k: int
-    attachment_ids: list[str] | None = None
 
 
 async def _prepare_rag_context(
@@ -180,7 +179,6 @@ async def _prepare_rag_context(
         client_id=req.client_id,
         conversation_id=req.conversation_id,
         query=req.query,
-        attachment_ids=req.attachment_ids,
         top_k=req.top_k,
     )
     if not sources:
@@ -261,13 +259,12 @@ async def stream_message(
             base_system_prompt=base_system_prompt,
             use_rag=payload.use_rag,
             top_k=settings.RAG_TOP_K,
-            attachment_ids=linked_ids,
         ),
     )
     chat_history = await build_chat_messages(
         refreshed_conv.messages,
         file_processor,
-        omit_indexed_doc_payloads=bool(sources),
+        omitted_attachment_ids={source.attachment_id for source in sources},
     )
     should_auto_title = (
         len(kept_messages) == 0 and refreshed_conv.title == DEFAULT_CONVERSATION_TITLE
@@ -367,7 +364,7 @@ async def regenerate_message(
     chat_history = await build_chat_messages(
         refreshed_conv.messages,
         file_processor,
-        omit_indexed_doc_payloads=bool(sources),
+        omitted_attachment_ids={source.attachment_id for source in sources},
     )
 
     return StreamingResponse(

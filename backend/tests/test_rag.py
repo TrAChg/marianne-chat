@@ -672,3 +672,245 @@ async def test_multimodal_image_preserved_when_rag_sources_active(make_client) -
         events = parse_sse_events(res.text)
         assert any(name == "sources" for name, _ in events)
         assert saw_image_blob is True
+
+
+def test_chunker_preserves_separators_for_sentences_words_and_paragraphs() -> None:
+    unpunctuated_words = " ".join(f"item{i:03d}" for i in range(150))
+    word_chunks = chunk_document_text(
+        unpunctuated_words, chunk_size=800, chunk_overlap=100, max_chunks=10
+    )
+    assert len(word_chunks) >= 2
+    assert all(len(c.content) <= 800 for c in word_chunks)
+    assert all("\n\n" not in c.content for c in word_chunks)
+    assert "item000 item001 item002" in word_chunks[0].content
+
+    long_paragraph = " ".join(f"Phrase numero {i} sur le rapport." for i in range(40))
+    sentence_chunks = chunk_document_text(
+        long_paragraph, chunk_size=800, chunk_overlap=100, max_chunks=10
+    )
+    assert len(sentence_chunks) >= 2
+    assert all(len(c.content) <= 800 for c in sentence_chunks)
+    assert all("\n\n" not in c.content for c in sentence_chunks)
+    assert "Phrase numero 0 sur le rapport. Phrase numero 1 sur le rapport." in (
+        sentence_chunks[0].content
+    )
+
+    mixed_doc = f"Premier paragraphe court.\n\nDeuxième paragraphe court.\n\n{long_paragraph}"
+    mixed_chunks = chunk_document_text(mixed_doc, chunk_size=800, chunk_overlap=100, max_chunks=10)
+    assert mixed_chunks[0].content.startswith(
+        "Premier paragraphe court.\n\nDeuxième paragraphe court.\n\nPhrase numero 0"
+    )
+
+
+@pytest.mark.asyncio
+async def test_unretrieved_chat_attachment_retains_payload_when_kb_sources_match(
+    make_client,
+) -> None:
+    recorded_calls: list[dict[str, str]] = []
+
+    async def handler(_model, contents, config):
+        sys_prompt = config.system_instruction if config else ""
+        if "3 to 6 word title" in sys_prompt:
+            yield FakeChunk("Facture")
+            return
+        user_text = " ".join(
+            part.text for msg in contents for part in msg.parts if getattr(part, "text", None)
+        )
+        recorded_calls.append({"system": sys_prompt, "user_text": user_text})
+        yield FakeChunk("Facture de 450 EUR pour Dupont.")
+
+    client, _ = await make_client(stream_handler=handler)
+    headers = {"X-Client-ID": "visitor-unretrieved-att-01"}
+
+    async with client:
+        await client.post("/api/knowledge/demo", headers=headers)
+        facture = (
+            await client.post(
+                "/api/files/upload",
+                files={
+                    "file": (
+                        "facture.txt",
+                        b"Client: Dupont, Montant: 450 EUR",
+                        "text/plain",
+                    )
+                },
+                headers=headers,
+            )
+        ).json()
+        assert facture["chunk_count"] == 1
+
+        conv_id = (await client.post("/api/conversations", headers=headers)).json()["id"]
+        res = await client.post(
+            f"/api/conversations/{conv_id}/messages/stream",
+            json={
+                "content": "Résume ce document",
+                "attachment_ids": [facture["id"]],
+                "use_rag": True,
+            },
+            headers=headers,
+        )
+        assert res.status_code == 200
+        events = parse_sse_events(res.text)
+        sources = next(p for n, p in events if n == "sources")["sources"]
+        assert len(sources) >= 1
+        assert all(s["attachment_id"] != facture["id"] for s in sources)
+        assert "Client: Dupont, Montant: 450 EUR" in recorded_calls[-1]["user_text"]
+        assert (
+            "[Document indexé pour recherche RAG: facture.txt]"
+            not in recorded_calls[-1]["user_text"]
+        )
+
+        detail = (await client.get(f"/api/conversations/{conv_id}", headers=headers)).json()
+        assistant_id = detail["messages"][-1]["id"]
+        regen_res = await client.post(
+            f"/api/conversations/{conv_id}/messages/{assistant_id}/regenerate",
+            json={"use_rag": True},
+            headers=headers,
+        )
+        assert regen_res.status_code == 200
+        assert "Client: Dupont, Montant: 450 EUR" in recorded_calls[-1]["user_text"]
+        assert (
+            "[Document indexé pour recherche RAG: facture.txt]"
+            not in recorded_calls[-1]["user_text"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_replaced_and_truncated_message_attachments_excluded_from_rag(
+    make_client,
+) -> None:
+    captured_prompts: list[str] = []
+
+    async def handler(_model, _contents, config):
+        sys_prompt = config.system_instruction if config else ""
+        if "3 to 6 word title" in sys_prompt:
+            yield FakeChunk("Remplacement")
+            return
+        captured_prompts.append(sys_prompt)
+        yield FakeChunk("Réponse.")
+
+    client, _ = await make_client(stream_handler=handler)
+    headers = {"X-Client-ID": "visitor-stale-chunks-01"}
+
+    async with client:
+        doc_v1 = (
+            await client.post(
+                "/api/files/upload",
+                files={
+                    "file": (
+                        "doc_v1.md",
+                        b"SecretAlphaToken42 est la valeur initiale.",
+                        "text/markdown",
+                    )
+                },
+                headers=headers,
+            )
+        ).json()
+        doc_v2 = (
+            await client.post(
+                "/api/files/upload",
+                files={
+                    "file": (
+                        "doc_v2.md",
+                        b"SecretBetaToken99 est la valeur secondaire.",
+                        "text/markdown",
+                    )
+                },
+                headers=headers,
+            )
+        ).json()
+
+        conv_id = (await client.post("/api/conversations", headers=headers)).json()["id"]
+
+        res1 = await client.post(
+            f"/api/conversations/{conv_id}/messages/stream",
+            json={
+                "content": "Donne SecretAlphaToken42",
+                "attachment_ids": [doc_v1["id"]],
+                "use_rag": True,
+            },
+            headers=headers,
+        )
+        assert res1.status_code == 200
+        events1 = parse_sse_events(res1.text)
+        assert any(name == "sources" for name, _ in events1)
+
+        detail1 = (await client.get(f"/api/conversations/{conv_id}", headers=headers)).json()
+        m1_id = detail1["messages"][0]["id"]
+
+        res_replace = await client.post(
+            f"/api/conversations/{conv_id}/messages/stream",
+            json={
+                "content": "Donne SecretAlphaToken42 sans fichier",
+                "replace_message_id": m1_id,
+                "use_rag": True,
+            },
+            headers=headers,
+        )
+        assert res_replace.status_code == 200
+        replace_events = parse_sse_events(res_replace.text)
+        assert not any(name == "sources" for name, _ in replace_events)
+        assert "SecretAlphaToken42" not in captured_prompts[-1]
+
+        detail_after_replace = (
+            await client.get(f"/api/conversations/{conv_id}", headers=headers)
+        ).json()
+        a1_id = detail_after_replace["messages"][1]["id"]
+
+        res2 = await client.post(
+            f"/api/conversations/{conv_id}/messages/stream",
+            json={
+                "content": "Donne SecretBetaToken99",
+                "attachment_ids": [doc_v2["id"]],
+                "use_rag": True,
+            },
+            headers=headers,
+        )
+        assert res2.status_code == 200
+        events2 = parse_sse_events(res2.text)
+        assert any(name == "sources" for name, _ in events2)
+
+        regen_res = await client.post(
+            f"/api/conversations/{conv_id}/messages/{a1_id}/regenerate",
+            json={"use_rag": True},
+            headers=headers,
+        )
+        assert regen_res.status_code == 200
+
+        res_followup = await client.post(
+            f"/api/conversations/{conv_id}/messages/stream",
+            json={"content": "Donne SecretBetaToken99", "use_rag": True},
+            headers=headers,
+        )
+        assert res_followup.status_code == 200
+        followup_events = parse_sse_events(res_followup.text)
+        assert not any(name == "sources" for name, _ in followup_events)
+        assert "SecretBetaToken99" not in captured_prompts[-1]
+
+
+@pytest.mark.asyncio
+async def test_demo_knowledge_handles_duplicate_demo_filenames_without_500(make_client) -> None:
+    client, _ = await make_client()
+    headers = {"X-Client-ID": "visitor-dup-demo-01"}
+
+    async with client:
+        first = await client.post(
+            "/api/knowledge/upload",
+            files={"file": (DEMO_DOC_FILENAME, b"Version 1 du guide demo.", "text/markdown")},
+            headers=headers,
+        )
+        assert first.status_code == 201
+
+        second = await client.post(
+            "/api/knowledge/upload",
+            files={"file": (DEMO_DOC_FILENAME, b"Version 2 du guide demo.", "text/markdown")},
+            headers=headers,
+        )
+        assert second.status_code == 201
+
+        listed = (await client.get("/api/knowledge", headers=headers)).json()
+        assert len(listed) == 2
+
+        demo_res = await client.post("/api/knowledge/demo", headers=headers)
+        assert demo_res.status_code == 200
+        assert demo_res.json()["id"] == listed[0]["id"]
