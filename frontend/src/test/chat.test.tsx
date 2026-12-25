@@ -1314,6 +1314,9 @@ describe("Monochrome theme toggle, keyboard shortcuts, and cold-start recovery",
       if (url.includes("/api/conversations")) {
         return new Response(JSON.stringify([]), { status: 200 });
       }
+      if (url.endsWith("/api/knowledge")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
       return new Response("Not Found", { status: 404 });
     });
   }
@@ -1436,6 +1439,9 @@ describe("Monochrome theme toggle, keyboard shortcuts, and cold-start recovery",
       }
       if (url.endsWith("/api/conversations")) {
         return new Response(JSON.stringify([activeConv]), { status: 200 });
+      }
+      if (url.endsWith("/api/knowledge")) {
+        return new Response(JSON.stringify([]), { status: 200 });
       }
       return new Response("Not Found", { status: 404 });
     });
@@ -1600,6 +1606,9 @@ describe("Monochrome theme toggle, keyboard shortcuts, and cold-start recovery",
           resolveConvs = resolve;
         });
       }
+      if (url.endsWith("/api/knowledge")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
       return new Response("Not Found", { status: 404 });
     });
 
@@ -1730,6 +1739,9 @@ describe("Attachment thumbnails, monochrome lightbox, and document preview modal
           status: 200,
           headers: { "Content-Type": "image/png" },
         });
+      }
+      if (url.endsWith("/api/knowledge")) {
+        return new Response(JSON.stringify([]), { status: 200 });
       }
       return new Response("Not Found", { status: 404 });
     });

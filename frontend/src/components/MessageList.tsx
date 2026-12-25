@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { AttachmentItem, ChatMessage } from "../types/chat";
+import type { AttachmentItem, ChatMessage, RetrievedSource } from "../types/chat";
 import { MessageItem } from "./MessageItem";
 
 interface MessageListProps {
@@ -8,6 +8,7 @@ interface MessageListProps {
   onEditUserMessage: (messageId: string, newContent: string, attachments: AttachmentItem[]) => void;
   onRegenerateAssistant: (messageId: string) => void;
   onPreviewAttachment?: (attachment: AttachmentItem) => void;
+  onOpenSource?: (source: RetrievedSource) => void;
 }
 
 export function MessageList({
@@ -16,6 +17,7 @@ export function MessageList({
   onEditUserMessage,
   onRegenerateAssistant,
   onPreviewAttachment,
+  onOpenSource,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -33,6 +35,7 @@ export function MessageList({
           onEditUserMessage={onEditUserMessage}
           onRegenerateAssistant={onRegenerateAssistant}
           onPreviewAttachment={onPreviewAttachment}
+          onOpenSource={onOpenSource}
         />
       ))}
       <div ref={bottomRef} />

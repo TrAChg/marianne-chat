@@ -221,7 +221,8 @@ export function AttachmentPreviewModal({
                 {attachment.filename}
               </h2>
               <p className="m-0 font-mono text-[11px] text-[var(--mc-ink-muted)]">
-                {formatFileSize(attachment.size_bytes)} · {attachment.mime_type}
+                {attachment.size_bytes > 0 ? `${formatFileSize(attachment.size_bytes)} · ` : ""}
+                {attachment.mime_type}
               </p>
             </div>
           </div>

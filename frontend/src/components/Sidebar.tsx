@@ -2,6 +2,7 @@ import { Check, PanelLeftClose, Pencil, Plus, Search, Trash2, X } from "lucide-r
 import { type RefObject, useState } from "react";
 import { groupConversationsByDate } from "../lib/dates";
 import type { ConversationSummary } from "../types/chat";
+import { KnowledgeBasePanel, type KnowledgeBasePanelProps } from "./KnowledgeBasePanel";
 
 interface SidebarProps {
   isOpen: boolean;
@@ -15,6 +16,7 @@ interface SidebarProps {
   onRenameConversation: (id: string, title: string) => void;
   onDeleteConversation: (id: string) => void;
   onClose: () => void;
+  knowledgeBase?: KnowledgeBasePanelProps;
 }
 
 export function Sidebar({
@@ -29,6 +31,7 @@ export function Sidebar({
   onRenameConversation,
   onDeleteConversation,
   onClose,
+  knowledgeBase,
 }: SidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -228,6 +231,8 @@ export function Sidebar({
           ))
         )}
       </nav>
+
+      {knowledgeBase && <KnowledgeBasePanel {...knowledgeBase} />}
     </aside>
   );
 }

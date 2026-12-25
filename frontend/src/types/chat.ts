@@ -31,7 +31,31 @@ export interface AttachmentItem {
   size_bytes: number;
   is_image: boolean;
   has_extracted_text: boolean;
+  is_knowledge_base?: boolean;
+  chunk_count?: number;
+  embedding_status?: string;
   created_at: string;
+}
+
+export interface KnowledgeDocument {
+  id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  chunk_count: number;
+  embedding_status: string;
+  created_at: string;
+}
+
+export interface RetrievedSource {
+  index: number;
+  chunk_id: string;
+  attachment_id: string;
+  filename: string;
+  page_number: number | null;
+  excerpt: string;
+  score: number;
+  retrieval_mode: string;
 }
 
 export interface AttachmentTextPayload {
@@ -58,6 +82,7 @@ export interface ChatMessage {
   ttft_ms?: number | null;
   created_at: string;
   attachments: AttachmentItem[];
+  sources?: RetrievedSource[];
   isStreaming?: boolean;
 }
 
@@ -87,6 +112,10 @@ export interface StreamMetaPayload {
   model_used: string;
   requested_model: string;
   fallback_from: string | null;
+}
+
+export interface StreamSourcesPayload {
+  sources: RetrievedSource[];
 }
 
 export interface StreamTokenPayload {

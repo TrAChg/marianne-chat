@@ -2,6 +2,7 @@ import type {
   StreamDonePayload,
   StreamErrorPayload,
   StreamMetaPayload,
+  StreamSourcesPayload,
   StreamTitlePayload,
   StreamTokenPayload,
 } from "../types/chat";
@@ -9,6 +10,7 @@ import type {
 export interface SseHandlers {
   onOpen?: () => void;
   onMeta?: (payload: StreamMetaPayload) => void;
+  onSources?: (payload: StreamSourcesPayload) => void;
   onToken?: (payload: StreamTokenPayload) => void;
   onTitle?: (payload: StreamTitlePayload) => void;
   onDone?: (payload: StreamDonePayload) => void;
@@ -48,6 +50,9 @@ export async function consumeSseResponse(
     switch (eventName) {
       case "meta":
         handlers.onMeta?.(payload as StreamMetaPayload);
+        break;
+      case "sources":
+        handlers.onSources?.(payload as StreamSourcesPayload);
         break;
       case "token":
         handlers.onToken?.(payload as StreamTokenPayload);
