@@ -6,11 +6,20 @@ from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFil
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import enforce_rate_limit, get_db, get_file_processor
+from app.api.deps import (
+    enforce_rate_limit,
+    get_db,
+    get_embedding_service,
+    get_file_processor,
+    get_settings_dep,
+)
+from app.core.config import Settings
 from app.core.session import CLIENT_ID_HEADER, resolve_client_id
 from app.db.models import Attachment
 from app.schemas.api import AttachmentResponse, AttachmentTextResponse
 from app.services.file_processor import ALLOWED_MIME_TYPES, FileProcessor
+from app.services.rag_embeddings import EmbeddingService
+from app.services.rag_store import index_attachment
 
 router = APIRouter(prefix="/api/files", tags=["files"])
 _SESSION_VARY_HEADER = f"{CLIENT_ID_HEADER}, Cookie"
@@ -65,6 +74,8 @@ async def upload_file(
     client_id: str = Depends(resolve_client_id),
     db: AsyncSession = Depends(get_db),
     file_processor: FileProcessor = Depends(get_file_processor),
+    embedding_service: EmbeddingService = Depends(get_embedding_service),
+    settings: Settings = Depends(get_settings_dep),
 ) -> AttachmentResponse:
     processed = await file_processor.process_upload(file, client_id)
 
@@ -78,6 +89,13 @@ async def upload_file(
         extracted_text=processed.extracted_text,
     )
     db.add(attachment)
+    if attachment.extracted_text:
+        await index_attachment(
+            db,
+            attachment,
+            embedding_service,
+            max_chunks=settings.RAG_MAX_CHUNKS_PER_DOC,
+        )
     await db.commit()
     await db.refresh(attachment)
 
@@ -88,6 +106,9 @@ async def upload_file(
         size_bytes=attachment.size_bytes,
         is_image=attachment.mime_type.startswith("image/"),
         has_extracted_text=bool(attachment.extracted_text),
+        is_knowledge_base=attachment.is_knowledge_base,
+        chunk_count=attachment.chunk_count,
+        embedding_status=attachment.embedding_status,
         created_at=attachment.created_at,
     )
 

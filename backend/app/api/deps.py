@@ -9,6 +9,7 @@ from app.core.rate_limit import RateLimitDecision, SlidingWindowRateLimiter
 from app.db.database import DatabaseManager
 from app.services.file_processor import FileProcessor
 from app.services.llm_client import LLMService
+from app.services.rag_embeddings import EmbeddingService
 
 
 def get_settings_dep(request: Request) -> Settings:
@@ -32,6 +33,10 @@ def get_file_processor(request: Request) -> FileProcessor:
 
 def get_llm_service(request: Request) -> LLMService:
     return cast(LLMService, request.app.state.llm_service)
+
+
+def get_embedding_service(request: Request) -> EmbeddingService:
+    return cast(EmbeddingService, request.app.state.embedding_service)
 
 
 def get_rate_limiter(request: Request) -> SlidingWindowRateLimiter:

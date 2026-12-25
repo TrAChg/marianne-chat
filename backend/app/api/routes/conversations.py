@@ -15,8 +15,11 @@ from app.schemas.api import (
     ConversationSummaryResponse,
     ConversationUpdateRequest,
     MessageResponse,
+    RetrievedSourceResponse,
 )
 from app.services.file_processor import FileProcessor
+from app.services.rag_context import deserialize_sources
+from app.services.rag_store import delete_chunks_for_conversation
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 
@@ -65,6 +68,9 @@ def _to_attachment_response(att: Attachment) -> AttachmentResponse:
         size_bytes=att.size_bytes,
         is_image=att.mime_type.startswith("image/"),
         has_extracted_text=bool(att.extracted_text),
+        is_knowledge_base=att.is_knowledge_base,
+        chunk_count=att.chunk_count,
+        embedding_status=att.embedding_status,
         created_at=att.created_at,
     )
 
@@ -89,6 +95,10 @@ def _to_detail(conv: Conversation) -> ConversationDetailResponse:
                 fallback_from=msg.fallback_from,
                 created_at=msg.created_at,
                 attachments=[_to_attachment_response(att) for att in msg.attachments],
+                sources=[
+                    RetrievedSourceResponse(**item)
+                    for item in deserialize_sources(msg.sources_json)
+                ],
             )
             for msg in ordered_messages
         ],
@@ -245,6 +255,7 @@ async def delete_conversation(
         )
 
     storage_paths = [att.storage_path for att in conv.attachments]
+    await delete_chunks_for_conversation(db, conversation_id, client_id)
     await db.delete(conv)
     await db.commit()
 

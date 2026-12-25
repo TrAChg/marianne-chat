@@ -178,7 +178,13 @@ class FileProcessor:
         self.upload_dir = Path(upload_dir)
         self.max_upload_bytes = max_upload_bytes
 
-    async def process_upload(self, upload: UploadFile, client_id: str) -> ProcessedFile:
+    async def process_upload(
+        self,
+        upload: UploadFile,
+        client_id: str,
+        *,
+        allow_images: bool = True,
+    ) -> ProcessedFile:
         filename = sanitize_filename(upload.filename)
         data = await upload.read(self.max_upload_bytes + 1)
 
@@ -196,6 +202,12 @@ class FileProcessor:
             )
 
         target_mime = _resolve_target_mime(upload.content_type, filename)
+        if not allow_images and target_mime in IMAGE_MIME_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Knowledge Base only accepts PDF, TXT, and MD documents.",
+            )
+
         extracted_text: str | None = None
 
         if target_mime in IMAGE_MIME_TYPES:
@@ -209,6 +221,45 @@ class FileProcessor:
             ext = ".md" if target_mime == "text/markdown" else ".txt"
             extracted_text = await asyncio.to_thread(_validate_and_extract_text, data)
 
+        return await self._store_bytes(
+            client_id=client_id,
+            filename=filename,
+            canonical_mime=canonical_mime,
+            ext=ext,
+            data=data,
+            extracted_text=extracted_text,
+        )
+
+    async def save_text_document(
+        self,
+        *,
+        client_id: str,
+        filename: str,
+        content: str,
+        mime_type: str = "text/markdown",
+    ) -> ProcessedFile:
+        safe_name = sanitize_filename(filename)
+        data = content.encode("utf-8")
+        ext = ".md" if mime_type == "text/markdown" else ".txt"
+        return await self._store_bytes(
+            client_id=client_id,
+            filename=safe_name,
+            canonical_mime=mime_type,
+            ext=ext,
+            data=data,
+            extracted_text=content[:MAX_EXTRACTED_TEXT_CHARS],
+        )
+
+    async def _store_bytes(
+        self,
+        *,
+        client_id: str,
+        filename: str,
+        canonical_mime: str,
+        ext: str,
+        data: bytes,
+        extracted_text: str | None,
+    ) -> ProcessedFile:
         attachment_id = str(uuid.uuid4())
         client_dir_name = hashlib.sha256(client_id.encode("utf-8")).hexdigest()[:24]
         target_dir = self.upload_dir / client_dir_name
