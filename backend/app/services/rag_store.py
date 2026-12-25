@@ -1,3 +1,4 @@
+import asyncio
 import re
 
 from sqlalchemy import and_, bindparam, delete, or_, select, text, update
@@ -25,8 +26,11 @@ TOC_SCORE_MULTIPLIER = 0.35
 _SQLITE_IN_BATCH_SIZE = 400
 _FUZZY_MIN_TRIGRAM_SCORE = 0.45
 _WORD_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
-_DOTTED_LEADER_RE = re.compile(r"\.{3,}|(?:\.\s){3,}")
-_TOC_NUMBERED_LINE_RE = re.compile(r"^\s*(?:chapitre\s+)?\d+(?:\.\d+)*\.?\s+\S.+\s+\d{1,4}\s*$")
+_DOTTED_LEADER_RE = re.compile(r"\.{3,}|(?:\.\s+){2,}\.")
+_TOC_NUMBERED_LINE_RE = re.compile(
+    r"^\s*(?:(?:chapitre|chapter)\s+)?\d+(?:\.\d+)*\.?\s+\S.+\s+\d{1,4}\s*$",
+    flags=re.IGNORECASE,
+)
 _TOC_TRAILING_PAGE_RE = re.compile(r"(?:\s{2,}|\.{2,}|\t)\d{1,4}\s*$")
 _TOC_HEADER_RE = re.compile(
     r"(?:^|\n)\s*(?:table\s+des\s+matieres|sommaire|table\s+of\s+contents|contents)\s*(?:\n|$)"
@@ -109,7 +113,9 @@ async def delete_chunks_for_conversation(
     if not chunk_ids:
         return
     await _delete_fts_rows(db, chunk_ids)
-    await db.execute(delete(DocumentChunk).where(DocumentChunk.id.in_(chunk_ids)))
+    for start in range(0, len(chunk_ids), _SQLITE_IN_BATCH_SIZE):
+        batch = chunk_ids[start : start + _SQLITE_IN_BATCH_SIZE]
+        await db.execute(delete(DocumentChunk).where(DocumentChunk.id.in_(batch)))
 
 
 async def index_attachment(
@@ -120,7 +126,9 @@ async def index_attachment(
     max_chunks: int = DEFAULT_MAX_CHUNKS,
 ) -> int:
     chunks = (
-        chunk_document_text(attachment.extracted_text, max_chunks=max_chunks)
+        await asyncio.to_thread(
+            chunk_document_text, attachment.extracted_text, max_chunks=max_chunks
+        )
         if attachment.extracted_text and attachment.extracted_text.strip()
         else []
     )
@@ -283,7 +291,7 @@ def _best_token_fuzzy_score(
 
 
 def _compute_fuzzy_ranks(
-    candidates: list[tuple[DocumentChunk, str]],
+    candidates: list[tuple[str, int, str]],
     query_tokens: list[str],
     limit: int,
 ) -> dict[str, int]:
@@ -294,35 +302,31 @@ def _compute_fuzzy_ranks(
 
     token_trigrams = [(tok, _char_trigrams(tok)) for tok in normalized_tokens]
     scored: list[tuple[float, int, str]] = []
-    for chunk, _ in candidates:
-        doc_words = set(_WORD_RE.findall(normalize_search_text(chunk.content)))
+    for chunk_id, chunk_index, content in candidates:
+        doc_words = set(_WORD_RE.findall(normalize_search_text(content)))
         if not doc_words:
             continue
         total_score = 0.0
         for tok, tg in token_trigrams:
             total_score += _best_token_fuzzy_score(tok, tg, doc_words)
         if total_score >= _FUZZY_MIN_TRIGRAM_SCORE:
-            scored.append((total_score, chunk.chunk_index, chunk.id))
+            scored.append((total_score, chunk_index, chunk_id))
 
     scored.sort(key=lambda item: (-item[0], item[1], item[2]))
     return {chunk_id: rank for rank, (_, _, chunk_id) in enumerate(scored[:limit], start=1)}
 
 
 def _compute_dense_ranks(
-    candidates: list[tuple[DocumentChunk, str]],
-    query_blob: bytes | None,
+    candidates: list[tuple[str, int, bytes]],
+    query_blob: bytes,
     limit: int,
 ) -> dict[str, int]:
-    if query_blob is None:
-        return {}
     query_vec = unpack_embedding(query_blob)
     scored: list[tuple[float, int, str]] = []
-    for chunk, _ in candidates:
-        if chunk.embedding is None:
-            continue
-        similarity = cosine_similarity_packed(query_vec, chunk.embedding)
+    for chunk_id, chunk_index, embedding in candidates:
+        similarity = cosine_similarity_packed(query_vec, embedding)
         if similarity >= MIN_DENSE_SIMILARITY:
-            scored.append((similarity, chunk.chunk_index, chunk.id))
+            scored.append((similarity, chunk_index, chunk_id))
 
     scored.sort(key=lambda item: (-item[0], item[1], item[2]))
     return {chunk_id: rank for rank, (_, _, chunk_id) in enumerate(scored[:limit], start=1)}
@@ -340,17 +344,21 @@ def _fuse_ranks(
     if not matched_ids:
         return []
 
+    has_dense = bool(dense_ranks)
     fused: list[tuple[float, int, str, str]] = []
     for chunk_id in matched_ids:
+        chunk = candidates_by_id[chunk_id][0]
         d_rank = dense_ranks.get(chunk_id)
         b_rank = bm25_ranks.get(chunk_id)
         f_rank = fuzzy.get(chunk_id)
+        effective_d_rank = d_rank
+        if effective_d_rank is None and has_dense and chunk.embedding is None:
+            effective_d_rank = b_rank if b_rank is not None else f_rank
         score = (
-            (1.0 / (RRF_K + d_rank) if d_rank else 0.0)
+            (1.0 / (RRF_K + effective_d_rank) if effective_d_rank else 0.0)
             + (1.0 / (RRF_K + b_rank) if b_rank else 0.0)
             + (0.65 / (RRF_K + f_rank) if f_rank else 0.0)
         )
-        chunk = candidates_by_id[chunk_id][0]
         if is_toc_like_chunk(chunk.content):
             score *= TOC_SCORE_MULTIPLIER
         has_lexical = bool(b_rank or f_rank)
@@ -414,9 +422,17 @@ async def retrieve_hybrid(
     candidate_ids = list(candidates_by_id)
     branch_limit = max(top_k * 4, 20)
 
-    has_vectors = any(chunk.embedding is not None for chunk, _ in candidates)
-    query_blob = await embedding_service.embed_query(query) if has_vectors else None
-    dense_ranks = _compute_dense_ranks(candidates, query_blob, branch_limit)
+    dense_inputs = [
+        (chunk.id, chunk.chunk_index, chunk.embedding)
+        for chunk, _ in candidates
+        if chunk.embedding is not None
+    ]
+    query_blob = await embedding_service.embed_query(query) if dense_inputs else None
+    dense_ranks = (
+        await asyncio.to_thread(_compute_dense_ranks, dense_inputs, query_blob, branch_limit)
+        if query_blob is not None
+        else {}
+    )
 
     and_query, or_query = build_fts5_queries(query)
     strict_ranks = (
@@ -430,6 +446,9 @@ async def retrieve_hybrid(
     fuzzy_ranks: dict[str, int] = {}
     if not strict_ranks or len(bm25_ranks) < top_k:
         query_tokens = extract_query_tokens(query)
-        fuzzy_ranks = _compute_fuzzy_ranks(candidates, query_tokens, branch_limit)
+        fuzzy_inputs = [(chunk.id, chunk.chunk_index, chunk.content) for chunk, _ in candidates]
+        fuzzy_ranks = await asyncio.to_thread(
+            _compute_fuzzy_ranks, fuzzy_inputs, query_tokens, branch_limit
+        )
 
     return _fuse_ranks(candidates_by_id, dense_ranks, bm25_ranks, top_k, fuzzy_ranks=fuzzy_ranks)

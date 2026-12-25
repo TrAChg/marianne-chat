@@ -190,11 +190,28 @@ async def _benchmark_single_query(
     )
 
 
+def _resolve_gemini_api_key(options: BenchmarkOptions) -> str:
+    if not (options.use_embeddings or options.live_llm):
+        return ""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        env_file = BACKEND_ROOT / ".env"
+        if env_file.is_file():
+            api_key = Settings(_env_file=env_file).GEMINI_API_KEY.strip()  # type: ignore[call-arg]
+    if not api_key:
+        raise ValueError(
+            "GEMINI_API_KEY is required when --use-embeddings or --live-llm is enabled "
+            f"(set GEMINI_API_KEY in the environment or in {BACKEND_ROOT / '.env'})."
+        )
+    return api_key
+
+
 async def benchmark_pdf(
     pdf_path: Path,
     queries: list[str],
     options: BenchmarkOptions,
 ) -> PdfBenchmarkReport:
+    api_key = _resolve_gemini_api_key(options)
     raw_bytes = pdf_path.read_bytes()
     size_mb = round(len(raw_bytes) / (1024 * 1024), 2)
     page_count = len(PdfReader(str(pdf_path)).pages)
@@ -202,9 +219,6 @@ async def benchmark_pdf(
     raw_chars = len(extracted)
     raw_tokens = estimate_token_count(extracted) if extracted else 0
 
-    api_key = (
-        os.environ.get("GEMINI_API_KEY", "") if (options.use_embeddings or options.live_llm) else ""
-    )
     with tempfile.TemporaryDirectory(prefix="marianne_rag_bench_") as tmp_dir:
         settings = Settings(
             GEMINI_API_KEY=api_key if options.use_embeddings else "",
@@ -215,7 +229,7 @@ async def benchmark_pdf(
         db_manager = DatabaseManager(settings.DATABASE_URL)
         embed_svc = EmbeddingService(settings=settings)
         await db_manager.init_db()
-        live_client = genai.Client(api_key=api_key) if (options.live_llm and api_key) else None
+        live_client = genai.Client(api_key=api_key) if options.live_llm else None
 
         try:
             async with db_manager.session_factory() as session:
@@ -360,6 +374,11 @@ async def _main_async(args: argparse.Namespace) -> int:
         live_llm=args.live_llm,
         live_model=args.live_model,
     )
+    try:
+        _resolve_gemini_api_key(options)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     for pdf_path in args.pdfs:
         if not pdf_path.is_file():
             print(f"Error: PDF file not found: {pdf_path}", file=sys.stderr)
