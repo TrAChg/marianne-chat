@@ -10,11 +10,51 @@ from app.core.config import Settings
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.main import create_app
 from app.services.llm_client import LLMService
+from app.services.rag_embeddings import EmbeddingService
 
 
 class FakeChunk:
     def __init__(self, text: str) -> None:
         self.text = text
+
+
+class FakeEmbeddingValue:
+    def __init__(self, values: list[float]) -> None:
+        self.values = values
+
+
+class FakeEmbedResponse:
+    def __init__(self, embeddings: list[FakeEmbeddingValue]) -> None:
+        self.embeddings = embeddings
+
+
+class FakeAsyncEmbedModels:
+    def __init__(
+        self,
+        handler: Callable[[str, list[str], Any], list[list[float]]],
+    ) -> None:
+        self._handler = handler
+        self.calls: list[dict[str, Any]] = []
+
+    async def embed_content(
+        self,
+        *,
+        model: str,
+        contents: list[str],
+        config: Any = None,
+    ) -> FakeEmbedResponse:
+        self.calls.append({"model": model, "contents": contents, "config": config})
+        vectors = self._handler(model, contents, config)
+        return FakeEmbedResponse([FakeEmbeddingValue(vec) for vec in vectors])
+
+
+class FakeEmbedClient:
+    def __init__(
+        self,
+        handler: Callable[[str, list[str], Any], list[list[float]]],
+    ) -> None:
+        self.models_api = FakeAsyncEmbedModels(handler)
+        self.aio = type("FakeAIO", (), {"models": self.models_api})()
 
 
 class FakeAsyncModels:
@@ -89,15 +129,28 @@ async def make_client(tmp_path: Path):
     async def _factory(
         *,
         stream_handler: Callable[[str, Any, Any], AsyncIterator[FakeChunk]] | None = None,
+        embed_handler: Callable[[str, list[str], Any], list[list[float]]] | None = None,
+        embedding_service: EmbeddingService | None = None,
         rate_limiter: SlidingWindowRateLimiter | None = None,
         settings_overrides: dict[str, Any] | None = None,
     ) -> tuple[httpx.AsyncClient, FakeGenAIClient | None]:
         settings = make_test_settings(tmp_path, **(settings_overrides or {}))
         fake_client = FakeGenAIClient(stream_handler) if stream_handler else None
         llm_service = LLMService(settings=settings, client=fake_client)
+        if embedding_service is not None:
+            resolved_embeddings = embedding_service
+        elif embed_handler is not None:
+            resolved_embeddings = EmbeddingService(
+                settings=settings,
+                client=FakeEmbedClient(embed_handler),
+            )
+        else:
+            offline_settings = settings.model_copy(update={"GEMINI_API_KEY": ""})
+            resolved_embeddings = EmbeddingService(settings=offline_settings)
         app = create_app(
             settings=settings,
             llm_service=llm_service,
+            embedding_service=resolved_embeddings,
             rate_limiter=rate_limiter,
         )
         await app.state.db_manager.init_db()

@@ -24,6 +24,7 @@ class ChatAttachment:
     mime_type: str
     data: bytes | None = None
     extracted_text: str | None = None
+    indexed_in_rag: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,48 @@ def _sanitize_generated_title(raw: str, prompt: str) -> str:
     return cleaned[:80]
 
 
+def _append_attachment_parts(
+    parts: list[types.Part],
+    att: ChatAttachment,
+    supports_multimodal: bool,
+) -> None:
+    if att.indexed_in_rag:
+        parts.append(
+            types.Part.from_text(text=f"[Document indexé pour recherche RAG: {att.filename}]")
+        )
+        return
+    if (
+        supports_multimodal
+        and att.data
+        and (att.mime_type.startswith("image/") or att.mime_type == "application/pdf")
+    ):
+        parts.append(types.Part.from_text(text=f"[Pièce jointe: {att.filename}]"))
+        parts.append(types.Part.from_bytes(data=att.data, mime_type=att.mime_type))
+    elif att.extracted_text:
+        parts.append(
+            types.Part.from_text(
+                text=(
+                    f"[Document joint: {att.filename}]\n"
+                    f"{att.extracted_text}\n"
+                    f"[Fin du document: {att.filename}]"
+                )
+            )
+        )
+    elif att.mime_type.startswith("image/"):
+        parts.append(
+            types.Part.from_text(
+                text=(
+                    f"[Image jointe: {att.filename} — contenu visuel indisponible "
+                    f"sur le modèle texte de secours]"
+                )
+            )
+        )
+    else:
+        parts.append(
+            types.Part.from_text(text=f"[Document joint: {att.filename} — aucun texte extractible]")
+        )
+
+
 def _build_model_contents(
     model_id: str,
     messages: list[ChatMessage],
@@ -109,38 +152,7 @@ def _build_model_contents(
             system_prefix_injected = True
 
         for att in msg.attachments:
-            if (
-                supports_multimodal
-                and att.data
-                and (att.mime_type.startswith("image/") or att.mime_type == "application/pdf")
-            ):
-                parts.append(types.Part.from_text(text=f"[Pièce jointe: {att.filename}]"))
-                parts.append(types.Part.from_bytes(data=att.data, mime_type=att.mime_type))
-            elif att.extracted_text:
-                parts.append(
-                    types.Part.from_text(
-                        text=(
-                            f"[Document joint: {att.filename}]\n"
-                            f"{att.extracted_text}\n"
-                            f"[Fin du document: {att.filename}]"
-                        )
-                    )
-                )
-            elif att.mime_type.startswith("image/"):
-                parts.append(
-                    types.Part.from_text(
-                        text=(
-                            f"[Image jointe: {att.filename} — contenu visuel indisponible "
-                            f"sur le modèle texte de secours]"
-                        )
-                    )
-                )
-            else:
-                parts.append(
-                    types.Part.from_text(
-                        text=f"[Document joint: {att.filename} — aucun texte extractible]"
-                    )
-                )
+            _append_attachment_parts(parts, att, supports_multimodal)
 
         if msg.content:
             parts.append(types.Part.from_text(text=msg.content))

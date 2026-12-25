@@ -42,7 +42,31 @@ class AttachmentResponse(BaseModel):
     size_bytes: int
     is_image: bool
     has_extracted_text: bool
+    is_knowledge_base: bool = False
+    chunk_count: int = 0
+    embedding_status: str = "none"
     created_at: datetime
+
+
+class KnowledgeDocumentResponse(BaseModel):
+    id: str
+    filename: str
+    mime_type: str
+    size_bytes: int
+    chunk_count: int
+    embedding_status: str
+    created_at: datetime
+
+
+class RetrievedSourceResponse(BaseModel):
+    index: int
+    chunk_id: str
+    attachment_id: str
+    filename: str
+    page_number: int | None = None
+    excerpt: str
+    score: float
+    retrieval_mode: str
 
 
 class AttachmentTextResponse(BaseModel):
@@ -62,6 +86,7 @@ class MessageResponse(BaseModel):
     fallback_from: str | None = None
     created_at: datetime
     attachments: list[AttachmentResponse] = Field(default_factory=list)
+    sources: list[RetrievedSourceResponse] = Field(default_factory=list)
 
 
 class ConversationCreateRequest(BaseModel):
@@ -99,9 +124,11 @@ class SendMessageStreamRequest(BaseModel):
     persona_id: str | None = Field(default=None, max_length=64)
     system_prompt: str | None = Field(default=None, max_length=8000)
     replace_message_id: str | None = Field(default=None, max_length=36)
+    use_rag: bool = True
 
 
 class RegenerateMessageRequest(BaseModel):
     model_id: str | None = Field(default=None, max_length=64)
     persona_id: str | None = Field(default=None, max_length=64)
     system_prompt: str | None = Field(default=None, max_length=8000)
+    use_rag: bool = True

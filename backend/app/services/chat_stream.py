@@ -18,6 +18,7 @@ from app.services.llm_client import (
     StreamMetaEvent,
     StreamTokenEvent,
 )
+from app.services.rag_context import RetrievedSource, serialize_sources
 
 SSE_HEADERS = {
     "Cache-Control": "no-cache",
@@ -37,6 +38,7 @@ class AssistantStreamContext:
     requested_model: str
     should_auto_title: bool
     first_user_prompt: str
+    sources: list[RetrievedSource] = field(default_factory=list)
 
 
 @dataclass
@@ -55,12 +57,28 @@ def format_sse(event: str, payload: dict[str, Any]) -> str:
 async def build_chat_messages(
     messages: list[Message],
     file_processor: FileProcessor,
+    *,
+    omit_indexed_doc_payloads: bool = False,
 ) -> list[ChatMessage]:
     ordered = sorted(messages, key=lambda m: (m.created_at, m.id))
     result: list[ChatMessage] = []
     for msg in ordered:
         chat_attachments: list[ChatAttachment] = []
         for att in msg.attachments:
+            is_indexed_doc = (
+                omit_indexed_doc_payloads
+                and att.chunk_count > 0
+                and not att.mime_type.startswith("image/")
+            )
+            if is_indexed_doc:
+                chat_attachments.append(
+                    ChatAttachment(
+                        filename=att.filename,
+                        mime_type=att.mime_type,
+                        indexed_in_rag=True,
+                    )
+                )
+                continue
             raw_bytes = await file_processor.read_bytes(att.storage_path)
             chat_attachments.append(
                 ChatAttachment(
@@ -102,6 +120,7 @@ async def _persist_assistant_message(
                 content=content,
                 model_used=state.model_used,
                 fallback_from=state.fallback_from,
+                sources_json=serialize_sources(ctx.sources) if ctx.sources else None,
             )
             session.add(assistant_msg)
             conv.updated_at = utc_now()
@@ -161,6 +180,11 @@ async def stream_assistant_response(ctx: AssistantStreamContext) -> AsyncIterato
             frame = _format_stream_event(ctx, state, event)
             if frame is not None:
                 yield frame
+                if isinstance(event, StreamMetaEvent) and ctx.sources:
+                    yield format_sse(
+                        "sources",
+                        {"sources": [source.to_public_dict() for source in ctx.sources]},
+                    )
 
         await _persist_assistant_message(ctx, state)
 

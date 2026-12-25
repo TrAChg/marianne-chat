@@ -6,12 +6,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.api.routes import chat, conversations, files, meta
+from app.api.routes import chat, conversations, files, knowledge, meta
 from app.core.config import Settings, get_settings
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.db.database import DatabaseManager
 from app.services.file_processor import FileProcessor
 from app.services.llm_client import LLMService
+from app.services.rag_embeddings import EmbeddingService
 
 SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
     ("X-Content-Type-Options", "nosniff"),
@@ -46,6 +47,7 @@ def create_app(
     *,
     settings: Settings | None = None,
     llm_service: LLMService | None = None,
+    embedding_service: EmbeddingService | None = None,
     rate_limiter: SlidingWindowRateLimiter | None = None,
 ) -> FastAPI:
     app_settings = settings or get_settings()
@@ -59,6 +61,7 @@ def create_app(
         per_day=app_settings.RATE_LIMIT_PER_DAY,
     )
     llm = llm_service or LLMService(settings=app_settings)
+    embeddings = embedding_service or EmbeddingService(settings=app_settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -79,6 +82,7 @@ def create_app(
     application.state.file_processor = file_processor
     application.state.rate_limiter = limiter
     application.state.llm_service = llm
+    application.state.embedding_service = embeddings
 
     application.add_middleware(
         CORSMiddleware,
@@ -92,6 +96,7 @@ def create_app(
 
     application.include_router(meta.router)
     application.include_router(files.router)
+    application.include_router(knowledge.router)
     application.include_router(conversations.router)
     application.include_router(chat.router)
 

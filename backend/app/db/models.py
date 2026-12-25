@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -58,6 +58,7 @@ class Message(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     model_used: Mapped[str | None] = mapped_column(String(64), nullable=True)
     fallback_from: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sources_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, index=True, nullable=False
     )
@@ -91,9 +92,44 @@ class Attachment(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     storage_path: Mapped[str] = mapped_column(String(512), nullable=False)
     extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_knowledge_base: Mapped[bool] = mapped_column(
+        Boolean, default=False, index=True, nullable=False
+    )
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    embedding_status: Mapped[str] = mapped_column(String(24), default="none", nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )
 
     conversation: Mapped["Conversation | None"] = relationship(back_populates="attachments")
     message: Mapped["Message | None"] = relationship(back_populates="attachments")
+    chunks: Mapped[list["DocumentChunk"]] = relationship(
+        back_populates="attachment",
+        cascade="all, delete-orphan",
+    )
+
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    attachment_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("attachments.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    client_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    conversation_id: Mapped[str | None] = mapped_column(String(36), index=True, nullable=True)
+    is_knowledge_base: Mapped[bool] = mapped_column(
+        Boolean, default=False, index=True, nullable=False
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+    attachment: Mapped["Attachment"] = relationship(back_populates="chunks")

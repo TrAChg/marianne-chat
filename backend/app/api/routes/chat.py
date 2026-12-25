@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
@@ -8,14 +10,17 @@ from app.api.deps import (
     enforce_rate_limit,
     get_db,
     get_db_manager,
+    get_embedding_service,
     get_file_processor,
     get_llm_service,
+    get_settings_dep,
 )
 from app.api.routes.conversations import (
     DEFAULT_CONVERSATION_TITLE,
     _validate_model_id,
     _validate_persona_id,
 )
+from app.core.config import Settings
 from app.core.personas import resolve_system_prompt
 from app.core.session import resolve_client_id
 from app.db.database import DatabaseManager
@@ -29,6 +34,13 @@ from app.services.chat_stream import (
 )
 from app.services.file_processor import FileProcessor
 from app.services.llm_client import LLMService
+from app.services.rag_embeddings import EmbeddingService
+from app.services.rag_store import (
+    RetrievedSource,
+    format_rag_context,
+    link_attachment_chunks_to_conversation,
+    retrieve_hybrid,
+)
 
 router = APIRouter(prefix="/api/conversations", tags=["chat"])
 
@@ -125,6 +137,11 @@ async def _resolve_message_attachments(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Attachment '{att_id}' not found.",
             )
+        if att.is_knowledge_base:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Knowledge Base documents are automatically available across conversations.",
+            )
         if att.conversation_id not in (None, conversation_id):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -139,6 +156,40 @@ async def _resolve_message_attachments(
     return attachments
 
 
+@dataclass(frozen=True)
+class _RagPromptRequest:
+    client_id: str
+    conversation_id: str
+    query: str
+    base_system_prompt: str
+    use_rag: bool
+    top_k: int
+    attachment_ids: list[str] | None = None
+
+
+async def _prepare_rag_context(
+    db: AsyncSession,
+    embedding_service: EmbeddingService,
+    req: _RagPromptRequest,
+) -> tuple[str, list[RetrievedSource]]:
+    if not req.use_rag:
+        return req.base_system_prompt, []
+    sources = await retrieve_hybrid(
+        db,
+        embedding_service,
+        client_id=req.client_id,
+        conversation_id=req.conversation_id,
+        query=req.query,
+        attachment_ids=req.attachment_ids,
+        top_k=req.top_k,
+    )
+    if not sources:
+        return req.base_system_prompt, []
+    rag_block = format_rag_context(sources)
+    combined = f"{req.base_system_prompt}\n\n{rag_block}" if req.base_system_prompt else rag_block
+    return combined, sources
+
+
 @router.post(
     "/{conversation_id}/messages/stream",
     dependencies=[Depends(enforce_rate_limit)],
@@ -151,6 +202,8 @@ async def stream_message(
     db_manager: DatabaseManager = Depends(get_db_manager),
     file_processor: FileProcessor = Depends(get_file_processor),
     llm_service: LLMService = Depends(get_llm_service),
+    embedding_service: EmbeddingService = Depends(get_embedding_service),
+    settings: Settings = Depends(get_settings_dep),
 ) -> StreamingResponse:
     conv = await _load_conversation_with_messages(db, conversation_id, client_id)
 
@@ -188,13 +241,33 @@ async def stream_message(
         att.conversation_id = conversation_id
         att.message_id = user_message.id
 
+    linked_ids = [att.id for att in attachments]
+    await link_attachment_chunks_to_conversation(db, client_id, conversation_id, linked_ids)
+
     conv.updated_at = utc_now()
     await db.commit()
 
     refreshed_conv = await _load_conversation_with_messages(db, conversation_id, client_id)
-    chat_history = await build_chat_messages(refreshed_conv.messages, file_processor)
-    effective_system_prompt = resolve_system_prompt(
+    base_system_prompt = resolve_system_prompt(
         refreshed_conv.persona_id, refreshed_conv.system_prompt
+    )
+    effective_system_prompt, sources = await _prepare_rag_context(
+        db,
+        embedding_service,
+        _RagPromptRequest(
+            client_id=client_id,
+            conversation_id=conversation_id,
+            query=content,
+            base_system_prompt=base_system_prompt,
+            use_rag=payload.use_rag,
+            top_k=settings.RAG_TOP_K,
+            attachment_ids=linked_ids,
+        ),
+    )
+    chat_history = await build_chat_messages(
+        refreshed_conv.messages,
+        file_processor,
+        omit_indexed_doc_payloads=bool(sources),
     )
     should_auto_title = (
         len(kept_messages) == 0 and refreshed_conv.title == DEFAULT_CONVERSATION_TITLE
@@ -212,6 +285,7 @@ async def stream_message(
                 requested_model=refreshed_conv.model_id,
                 should_auto_title=should_auto_title,
                 first_user_prompt=content,
+                sources=sources,
             )
         ),
         media_type="text/event-stream",
@@ -232,6 +306,8 @@ async def regenerate_message(
     db_manager: DatabaseManager = Depends(get_db_manager),
     file_processor: FileProcessor = Depends(get_file_processor),
     llm_service: LLMService = Depends(get_llm_service),
+    embedding_service: EmbeddingService = Depends(get_embedding_service),
+    settings: Settings = Depends(get_settings_dep),
 ) -> StreamingResponse:
     conv = await _load_conversation_with_messages(db, conversation_id, client_id)
     ordered_messages = sorted(conv.messages, key=lambda m: (m.created_at, m.id))
@@ -272,9 +348,26 @@ async def regenerate_message(
     await db.commit()
 
     refreshed_conv = await _load_conversation_with_messages(db, conversation_id, client_id)
-    chat_history = await build_chat_messages(refreshed_conv.messages, file_processor)
-    effective_system_prompt = resolve_system_prompt(
+    base_system_prompt = resolve_system_prompt(
         refreshed_conv.persona_id, refreshed_conv.system_prompt
+    )
+    use_rag = payload.use_rag if payload is not None else True
+    effective_system_prompt, sources = await _prepare_rag_context(
+        db,
+        embedding_service,
+        _RagPromptRequest(
+            client_id=client_id,
+            conversation_id=conversation_id,
+            query=preceding_user.content,
+            base_system_prompt=base_system_prompt,
+            use_rag=use_rag,
+            top_k=settings.RAG_TOP_K,
+        ),
+    )
+    chat_history = await build_chat_messages(
+        refreshed_conv.messages,
+        file_processor,
+        omit_indexed_doc_payloads=bool(sources),
     )
 
     return StreamingResponse(
@@ -289,6 +382,7 @@ async def regenerate_message(
                 requested_model=refreshed_conv.model_id,
                 should_auto_title=False,
                 first_user_prompt=preceding_user.content,
+                sources=sources,
             )
         ),
         media_type="text/event-stream",
