@@ -20,8 +20,19 @@ from app.services.graph_store import (
 from app.services.graph_traversal import EdgeRef, EntityRef, find_graph_paths
 from app.services.llm_client import _format_user_friendly_llm_error
 from app.services.rag_chunker import DEFAULT_MAX_CHUNKS
-from app.services.rag_context import MAX_RAG_CONTEXT_CHARS, RetrievedSource, format_rag_context
-from app.services.rag_embeddings import EmbeddingService
+from app.services.rag_context import (
+    MAX_RAG_CONTEXT_CHARS,
+    RetrievedSource,
+    format_graph_paths,
+    format_rag_context,
+)
+from app.services.rag_embeddings import (
+    EMBED_BATCH_SIZE,
+    EMBED_MAX_TOKENS_PER_BATCH,
+    EmbeddingService,
+    build_token_safe_batches,
+    estimate_token_count,
+)
 from app.services.rag_store import (
     backfill_attachment_embeddings,
     expand_neighbor_chunks,
@@ -476,3 +487,205 @@ async def test_backfill_handles_partial_failure_and_mid_backfill_deletion(tmp_pa
         await backfill_attachment_embeddings(db_manager, "nonexistent-attachment-id", embed_svc)
     finally:
         await db_manager.dispose()
+
+
+@pytest.mark.asyncio
+async def test_graphrag_budget_prioritizes_bridge_chunks_and_syncs_prompt_citations(
+    tmp_path: Path,
+) -> None:
+    settings = make_test_settings(tmp_path, GEMINI_API_KEY="")
+    db_manager = DatabaseManager(settings.DATABASE_URL)
+    embed_svc = EmbeddingService(settings=settings, retry_delay_seconds=0.0)
+    await db_manager.init_db()
+
+    filler = " neutral background prose" * 44
+    baseline_pages = {3, 8, 13, 18, 20, 21, 22, 28}
+    pages: list[str] = []
+    for p in range(1, 30):
+        marker = f"PAGE_MARKER_{p:02d}"
+        if p in baseline_pages:
+            body = (
+                f"{marker} DurabilityProtocol99 Write-Ahead Logging and Crash Recovery Manager "
+                f"coordinate durable commits. Write-Ahead Logging uses Storage Engine {p}. "
+                f"Crash Recovery Manager depends on Recovery Log {p}.{filler}"
+            )
+        elif p == 25:
+            body = (
+                f"{marker} Checkpoint Coordinator uses Write-Ahead Logging and triggers "
+                f"Buffer Pool Flush.{filler}"
+            )
+        elif p == 26:
+            body = (
+                f"{marker} Crash Recovery Manager depends on Checkpoint Coordinator to replay "
+                f"committed frames from Buffer Pool Flush.{filler}"
+            )
+        else:
+            body = f"{marker} Supplementary chapter discussion on storage internals.{filler}"
+        pages.append(f"[Page {p}]\n{body[:1320]}")
+
+    query = (
+        "Explain all details about DurabilityProtocol99 Write-Ahead Logging "
+        "and Crash Recovery Manager"
+    )
+
+    try:
+        async with db_manager.session_factory() as session:
+            att = Attachment(
+                client_id="client-graph-budget-01",
+                filename="storage_internals.pdf",
+                mime_type="application/pdf",
+                size_bytes=sum(len(p) for p in pages),
+                storage_path=str(tmp_path / "storage_internals.pdf"),
+                extracted_text="\n\n".join(pages),
+                is_knowledge_base=True,
+            )
+            session.add(att)
+            await index_attachment(session, att, embed_svc)
+            await session.commit()
+
+            expanded_sources, expanded_paths = await retrieve_graph_rag(
+                session,
+                embed_svc,
+                client_id="client-graph-budget-01",
+                conversation_id="",
+                query=query,
+                top_k=8,
+                expand_neighbors=True,
+            )
+            assert len(expanded_paths) >= 4
+            assert any(s.retrieval_mode == "graph_bridge" for s in expanded_sources)
+            assert any(s.retrieval_mode == "neighbor" for s in expanded_sources)
+            assert [s.index for s in expanded_sources] == list(range(1, len(expanded_sources) + 1))
+
+            expanded_prompt = format_rag_context(expanded_sources, expanded_paths)
+            graph_block_len = len(format_graph_paths(expanded_paths))
+            assert (
+                graph_block_len + sum(len(s.content) for s in expanded_sources)
+                <= MAX_RAG_CONTEXT_CHARS
+            )
+            for source in expanded_sources:
+                assert f"[{source.index}] Source : storage_internals.pdf" in expanded_prompt
+                assert f"PAGE_MARKER_{source.page_number:02d}" in expanded_prompt
+
+            compact_sources, compact_paths = await retrieve_graph_rag(
+                session,
+                embed_svc,
+                client_id="client-graph-budget-01",
+                conversation_id="",
+                query=query,
+                top_k=16,
+                expand_neighbors=False,
+            )
+            compact_prompt = format_rag_context(compact_sources, compact_paths)
+            assert (
+                len(format_graph_paths(compact_paths))
+                + sum(len(s.content) for s in compact_sources)
+                <= MAX_RAG_CONTEXT_CHARS
+            )
+            assert [s.index for s in compact_sources] == list(range(1, len(compact_sources) + 1))
+            for source in compact_sources:
+                assert f"[{source.index}] Source : storage_internals.pdf" in compact_prompt
+                assert f"PAGE_MARKER_{source.page_number:02d}" in compact_prompt
+    finally:
+        await db_manager.dispose()
+
+
+def test_token_safe_batches_enforces_count_and_token_limits_for_strings_and_rows() -> None:
+    short_texts = [f"chunk-{i}" for i in range(EMBED_BATCH_SIZE + 5)]
+    text_batches = build_token_safe_batches(short_texts, str)
+    assert [len(b) for b in text_batches] == [EMBED_BATCH_SIZE, 5]
+    assert [item for batch in text_batches for item in batch] == short_texts
+
+    long_chunk = "x" * (EMBED_MAX_TOKENS_PER_BATCH * 2)
+    rows = [(f"id-{i}", long_chunk) for i in range(3)]
+    row_batches = build_token_safe_batches(rows, lambda row: row[1])
+    assert [len(b) for b in row_batches] == [1, 1, 1]
+    assert all(
+        sum(estimate_token_count(content) for _, content in batch) <= EMBED_MAX_TOKENS_PER_BATCH
+        for batch in row_batches
+    )
+    assert [row for batch in row_batches for row in batch] == rows
+
+
+def test_graph_traversal_connected_subgraph_bonus_requires_branching_hub() -> None:
+    entities: dict[str, EntityRef] = {
+        f"e{i}": EntityRef(
+            id=f"e{i}",
+            name=f"Node {i}",
+            canonical=f"node {i}",
+            attachment_id="att-1",
+            chunk_ids=(f"c-{i}",),
+            mention_count=5,
+        )
+        for i in range(5)
+    }
+    base_edges = [
+        EdgeRef(
+            id="sem-edge",
+            source_id="e0",
+            target_id="e1",
+            relation="uses",
+            weight=3.0,
+            attachment_id="att-1",
+            chunk_id="c-1",
+            page=1,
+            excerpt="e0 uses e1",
+        ),
+        EdgeRef(
+            id="co-hop1",
+            source_id="e0",
+            target_id="e2",
+            relation="co_occurs_with",
+            weight=10.0,
+            attachment_id="att-1",
+            chunk_id="c-2",
+            page=2,
+            excerpt="e0 co-occurs e2",
+        ),
+        EdgeRef(
+            id="co-hop2",
+            source_id="e2",
+            target_id="e3",
+            relation="co_occurs_with",
+            weight=10.0,
+            attachment_id="att-1",
+            chunk_id="c-3",
+            page=3,
+            excerpt="e2 co-occurs e3",
+        ),
+    ]
+
+    degree_two_paths = find_graph_paths(
+        ["e0"],
+        base_edges,
+        entities,
+        {"att-1": "book.pdf"},
+        max_paths=2,
+    )
+    assert degree_two_paths[0].relation == "uses"
+
+    hub_edges = [
+        *base_edges,
+        EdgeRef(
+            id="co-branch",
+            source_id="e2",
+            target_id="e4",
+            relation="co_occurs_with",
+            weight=1.0,
+            attachment_id="att-1",
+            chunk_id="c-4",
+            page=4,
+            excerpt="e2 co-occurs e4",
+        ),
+    ]
+    hub_paths = find_graph_paths(
+        ["e0"],
+        hub_edges,
+        entities,
+        {"att-1": "book.pdf"},
+        max_paths=2,
+    )
+    assert [(p.source_entity, p.target_entity) for p in hub_paths] == [
+        ("Node 0", "Node 2"),
+        ("Node 2", "Node 3"),
+    ]

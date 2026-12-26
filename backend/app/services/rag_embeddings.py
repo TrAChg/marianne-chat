@@ -4,7 +4,7 @@ import math
 import operator
 import sys
 from array import array
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from google import genai
@@ -25,13 +25,16 @@ def estimate_token_count(text: str) -> int:
     return max(1, len(text) // 3)
 
 
-def build_token_safe_batches(texts: list[str]) -> list[list[str]]:
-    batches: list[list[str]] = []
-    current_batch: list[str] = []
+def build_token_safe_batches[T](
+    items: Sequence[T],
+    text_of: Callable[[T], str],
+) -> list[list[T]]:
+    batches: list[list[T]] = []
+    current_batch: list[T] = []
     current_tokens = 0
 
-    for item in texts:
-        item_tokens = estimate_token_count(item)
+    for item in items:
+        item_tokens = estimate_token_count(text_of(item))
         if current_batch and (
             len(current_batch) >= EMBED_BATCH_SIZE
             or current_tokens + item_tokens > EMBED_MAX_TOKENS_PER_BATCH
@@ -45,9 +48,6 @@ def build_token_safe_batches(texts: list[str]) -> list[list[str]]:
     if current_batch:
         batches.append(current_batch)
     return batches
-
-
-_build_token_safe_batches = build_token_safe_batches
 
 
 def _is_transient_embed_error(exc: Exception) -> bool:
@@ -184,7 +184,7 @@ class EmbeddingService:
             return None
 
         packed_all: list[bytes | None] = []
-        batches = _build_token_safe_batches(texts)
+        batches = build_token_safe_batches(texts, str)
         for batch in batches:
             batch_vectors = await self._embed_batch_with_retry(client, batch, "RETRIEVAL_DOCUMENT")
             if batch_vectors is None:

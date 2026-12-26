@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 MAX_EXCERPT_CHARS = 320
 MAX_FTS_QUERY_TOKENS = 16
 MAX_RAG_CONTEXT_CHARS = 22_000
+MIN_SOURCE_CONTEXT_CHARS = 2_000
 _WORD_TOKEN_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
 _PROMPT_TAG_RE = re.compile(
     r"</?\s*(?:knowledge_graph_paths|retrieved_context)\s*>", flags=re.IGNORECASE
@@ -219,6 +220,19 @@ def enforce_context_budget(
     return kept
 
 
+def _remaining_source_budget(graph_block_len: int, max_context_chars: int) -> int:
+    return max(MIN_SOURCE_CONTEXT_CHARS, max_context_chars - graph_block_len)
+
+
+def compute_source_context_budget(
+    graph_paths: list[GraphPath] | None = None,
+    *,
+    max_context_chars: int = MAX_RAG_CONTEXT_CHARS,
+) -> int:
+    graph_block = format_graph_paths(graph_paths) if graph_paths else ""
+    return _remaining_source_budget(len(graph_block), max_context_chars)
+
+
 def format_rag_context(
     sources: list[RetrievedSource],
     graph_paths: list[GraphPath] | None = None,
@@ -233,7 +247,7 @@ def format_rag_context(
     if graph_block:
         sections.append(graph_block)
     if sources:
-        remaining_budget = max(2000, max_context_chars - len(graph_block))
+        remaining_budget = _remaining_source_budget(len(graph_block), max_context_chars)
         budgeted = enforce_context_budget(sources, max_context_chars=remaining_budget)
         ordered = sort_sources_reading_order(budgeted)
         blocks: list[str] = []

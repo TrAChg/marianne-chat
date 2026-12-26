@@ -216,7 +216,7 @@ def _expansion_candidates(
             candidates.append(_Candidate(_edge_score(edge), (edge,)))
             if onward is not None:
                 chain_score = _edge_score(edge) + _edge_score(onward) * 0.6
-                if len(adjacency.get(neighbor, [])) >= 2:
+                if len(adjacency.get(neighbor, [])) >= 3:
                     chain_score += CONNECTED_SUBGRAPH_BONUS
                 candidates.append(_Candidate(chain_score, (edge, onward)))
             taken += 1

@@ -17,8 +17,8 @@ from app.services.graph_traversal import (
     load_two_hop_edges,
 )
 from app.services.rag_context import (
-    MAX_RAG_CONTEXT_CHARS,
     RetrievedSource,
+    compute_source_context_budget,
     enforce_context_budget,
     make_excerpt,
     sort_sources_reading_order,
@@ -115,20 +115,27 @@ async def _finalize_graph_sources(
     client_id: str,
     baseline_sources: list[RetrievedSource],
     bridge_sources: list[RetrievedSource],
+    graph_paths: list[GraphPath],
     *,
     query: str,
     expand_neighbors: bool,
 ) -> list[RetrievedSource]:
+    seen_ids = {source.chunk_id for source in baseline_sources}
+    prioritized = [
+        *baseline_sources,
+        *(source for source in bridge_sources if source.chunk_id not in seen_ids),
+    ]
+    source_budget = compute_source_context_budget(graph_paths)
     if expand_neighbors:
-        expanded = await expand_neighbor_chunks(db, client_id, baseline_sources, query=query)
-        seen_ids = {source.chunk_id for source in expanded}
-        combined = [*expanded, *(s for s in bridge_sources if s.chunk_id not in seen_ids)]
-        budgeted = enforce_context_budget(combined, max_context_chars=MAX_RAG_CONTEXT_CHARS)
-        return _reindex_sources(sort_sources_reading_order(budgeted))
-    budgeted = enforce_context_budget(
-        [*baseline_sources, *bridge_sources], max_context_chars=MAX_RAG_CONTEXT_CHARS
-    )
-    return _reindex_sources(budgeted)
+        return await expand_neighbor_chunks(
+            db,
+            client_id,
+            prioritized,
+            query=query,
+            max_context_chars=source_budget,
+        )
+    budgeted = enforce_context_budget(prioritized, max_context_chars=source_budget)
+    return _reindex_sources(sort_sources_reading_order(budgeted))
 
 
 async def retrieve_graph_rag(
@@ -185,6 +192,7 @@ async def retrieve_graph_rag(
         client_id,
         baseline_sources,
         bridge_sources,
+        graph_paths,
         query=query,
         expand_neighbors=expand_neighbors,
     )

@@ -14,10 +14,8 @@ from app.services.graph_index import (
 )
 from app.services.rag_chunker import DEFAULT_MAX_CHUNKS, chunk_document_text
 from app.services.rag_embeddings import (
-    EMBED_BATCH_SIZE,
-    EMBED_MAX_TOKENS_PER_BATCH,
     EmbeddingService,
-    estimate_token_count,
+    build_token_safe_batches,
 )
 
 logger = logging.getLogger(__name__)
@@ -180,26 +178,6 @@ async def index_attachment_fast(
     )
 
 
-def _group_chunk_batches(rows: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
-    batches: list[list[tuple[str, str]]] = []
-    current: list[tuple[str, str]] = []
-    current_tokens = 0
-    for chunk_id, content in rows:
-        item_tokens = estimate_token_count(content)
-        if current and (
-            len(current) >= EMBED_BATCH_SIZE
-            or current_tokens + item_tokens > EMBED_MAX_TOKENS_PER_BATCH
-        ):
-            batches.append(current)
-            current = []
-            current_tokens = 0
-        current.append((chunk_id, content))
-        current_tokens += item_tokens
-    if current:
-        batches.append(current)
-    return batches
-
-
 async def _load_pending_chunks(
     db_manager: DatabaseManager,
     attachment_id: str,
@@ -278,7 +256,7 @@ async def backfill_attachment_embeddings(
             return
         embedded_count = total_chunks - len(pending)
 
-        for batch in _group_chunk_batches(pending):
+        for batch in build_token_safe_batches(pending, lambda row: row[1]):
             batch_ids = [cid for cid, _ in batch]
             batch_texts = [content for _, content in batch]
             vectors = await embedding_service.embed_document_batch(batch_texts)
