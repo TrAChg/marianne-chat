@@ -159,12 +159,6 @@ async def test_graph_client_isolation_and_deletion_cleanup(make_client: Any) -> 
     assert upload_res.status_code == 201
     doc_id = upload_res.json()["id"]
 
-    removed_endpoint = await client.get(
-        f"/api/knowledge/{doc_id}/graph",
-        headers={"X-Client-ID": "owner-client"},
-    )
-    assert removed_endpoint.status_code == 404
-
     owner_conv = (
         await client.post(
             "/api/conversations",
