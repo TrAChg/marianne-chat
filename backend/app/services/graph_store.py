@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,12 +16,18 @@ from app.services.graph_traversal import (
     load_entities,
     load_two_hop_edges,
 )
-from app.services.rag_context import RetrievedSource, make_excerpt
+from app.services.rag_context import (
+    RetrievedSource,
+    compute_source_context_budget,
+    enforce_context_budget,
+    make_excerpt,
+    sort_sources_reading_order,
+)
 from app.services.rag_embeddings import EmbeddingService
-from app.services.rag_store import retrieve_hybrid
+from app.services.rag_store import expand_neighbor_chunks, retrieve_hybrid
 
-DEFAULT_MAX_BRIDGE_CHUNKS = 3
-DEFAULT_MAX_GRAPH_PATHS = 8
+DEFAULT_MAX_BRIDGE_CHUNKS = 5
+DEFAULT_MAX_GRAPH_PATHS = 16
 
 
 async def _load_scoped_attachments(
@@ -94,6 +100,7 @@ async def _fetch_bridge_sources(
                 score=round(weight_by_chunk[cid], 6),
                 retrieval_mode="graph_bridge",
                 content=chunk.content,
+                chunk_index=chunk.chunk_index,
             )
         )
     return bridge_sources
@@ -103,6 +110,38 @@ def _reindex_sources(sources: list[RetrievedSource]) -> list[RetrievedSource]:
     return [replace(source, index=idx) for idx, source in enumerate(sources, start=1)]
 
 
+@dataclass(frozen=True)
+class _FinalizeGraphRequest:
+    client_id: str
+    baseline_sources: list[RetrievedSource]
+    bridge_sources: list[RetrievedSource]
+    graph_paths: list[GraphPath]
+    query: str
+    expand_neighbors: bool
+
+
+async def _finalize_graph_sources(
+    db: AsyncSession,
+    req: _FinalizeGraphRequest,
+) -> list[RetrievedSource]:
+    seen_ids = {source.chunk_id for source in req.baseline_sources}
+    prioritized = [
+        *req.baseline_sources,
+        *(source for source in req.bridge_sources if source.chunk_id not in seen_ids),
+    ]
+    source_budget = compute_source_context_budget(req.graph_paths)
+    if req.expand_neighbors:
+        return await expand_neighbor_chunks(
+            db,
+            req.client_id,
+            prioritized,
+            query=req.query,
+            max_context_chars=source_budget,
+        )
+    budgeted = enforce_context_budget(prioritized, max_context_chars=source_budget)
+    return _reindex_sources(sort_sources_reading_order(budgeted))
+
+
 async def retrieve_graph_rag(
     db: AsyncSession,
     embedding_service: EmbeddingService,
@@ -110,9 +149,10 @@ async def retrieve_graph_rag(
     client_id: str,
     conversation_id: str | None,
     query: str,
-    top_k: int = 6,
+    top_k: int = 8,
     max_bridge_chunks: int = DEFAULT_MAX_BRIDGE_CHUNKS,
     max_paths: int = DEFAULT_MAX_GRAPH_PATHS,
+    expand_neighbors: bool = False,
 ) -> tuple[list[RetrievedSource], list[GraphPath]]:
     if not query.strip() or top_k <= 0:
         return [], []
@@ -124,41 +164,44 @@ async def retrieve_graph_rag(
         conversation_id=conversation_id or "",
         query=query,
         top_k=top_k,
+        expand_neighbors=False,
     )
-
     filenames = await _load_scoped_attachments(db, client_id, conversation_id)
     allowed_ids = list(filenames)
-    if not allowed_ids:
-        return baseline_sources, []
-
-    entities = await load_entities(db, client_id, allowed_ids)
-    if not entities:
-        return baseline_sources, []
-
-    anchor_chunk_ids = [source.chunk_id for source in baseline_sources]
-    seeds = find_seed_entities(query, entities, anchor_chunk_ids)
-    if not seeds:
-        return baseline_sources, []
-
-    seed_ids = [seed.id for seed in seeds]
-    edges = await load_two_hop_edges(db, client_id, allowed_ids, seed_ids)
-    if not edges:
-        return baseline_sources, []
-
-    graph_paths = find_graph_paths(seed_ids, edges, entities, filenames, max_paths=max_paths)
-    if not graph_paths:
-        return baseline_sources, []
-
-    existing_chunk_ids = {source.chunk_id for source in baseline_sources}
-    bridge_sources = await _fetch_bridge_sources(
-        db,
-        client_id,
-        graph_paths,
-        existing_chunk_ids,
-        filenames,
-        max_bridge_chunks,
+    entities = await load_entities(db, client_id, allowed_ids) if allowed_ids else {}
+    seeds = (
+        find_seed_entities(query, entities, [s.chunk_id for s in baseline_sources])
+        if entities
+        else []
     )
-    merged = _reindex_sources([*baseline_sources, *bridge_sources])
+    seed_ids = [seed.id for seed in seeds]
+    edges = await load_two_hop_edges(db, client_id, allowed_ids, seed_ids) if seed_ids else []
+    graph_paths = (
+        find_graph_paths(seed_ids, edges, entities, filenames, max_paths=max_paths) if edges else []
+    )
+    bridge_sources = (
+        await _fetch_bridge_sources(
+            db,
+            client_id,
+            graph_paths,
+            {source.chunk_id for source in baseline_sources},
+            filenames,
+            max_bridge_chunks,
+        )
+        if graph_paths
+        else []
+    )
+    merged = await _finalize_graph_sources(
+        db,
+        _FinalizeGraphRequest(
+            client_id=client_id,
+            baseline_sources=baseline_sources,
+            bridge_sources=bridge_sources,
+            graph_paths=graph_paths,
+            query=query,
+            expand_neighbors=expand_neighbors,
+        ),
+    )
     return merged, graph_paths
 
 

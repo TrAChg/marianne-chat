@@ -4,7 +4,7 @@ import math
 import operator
 import sys
 from array import array
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from google import genai
@@ -25,13 +25,16 @@ def estimate_token_count(text: str) -> int:
     return max(1, len(text) // 3)
 
 
-def _build_token_safe_batches(texts: list[str]) -> list[list[str]]:
-    batches: list[list[str]] = []
-    current_batch: list[str] = []
+def build_token_safe_batches[T](
+    items: Sequence[T],
+    text_of: Callable[[T], str],
+) -> list[list[T]]:
+    batches: list[list[T]] = []
+    current_batch: list[T] = []
     current_tokens = 0
 
-    for item in texts:
-        item_tokens = estimate_token_count(item)
+    for item in items:
+        item_tokens = estimate_token_count(text_of(item))
         if current_batch and (
             len(current_batch) >= EMBED_BATCH_SIZE
             or current_tokens + item_tokens > EMBED_MAX_TOKENS_PER_BATCH
@@ -98,6 +101,10 @@ class EmbeddingService:
         self.timeout_seconds = timeout_seconds
         self.retry_delay_seconds = max(0.0, retry_delay_seconds)
 
+    @property
+    def is_configured(self) -> bool:
+        return self._client is not None or bool(self.settings.GEMINI_API_KEY)
+
     def _get_client(self) -> Any | None:
         if self._client is not None:
             return self._client
@@ -161,6 +168,14 @@ class EmbeddingService:
                 return None
         return None
 
+    async def embed_document_batch(self, texts: list[str]) -> list[bytes] | None:
+        if not texts:
+            return []
+        client = self._get_client()
+        if client is None:
+            return None
+        return await self._embed_batch_with_retry(client, texts, "RETRIEVAL_DOCUMENT")
+
     async def embed_documents(self, texts: list[str]) -> list[bytes | None] | None:
         if not texts:
             return []
@@ -169,7 +184,7 @@ class EmbeddingService:
             return None
 
         packed_all: list[bytes | None] = []
-        batches = _build_token_safe_batches(texts)
+        batches = build_token_safe_batches(texts, str)
         for batch in batches:
             batch_vectors = await self._embed_batch_with_retry(client, batch, "RETRIEVAL_DOCUMENT")
             if batch_vectors is None:

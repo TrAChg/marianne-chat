@@ -12,6 +12,13 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from app.core.config import MODEL_CATALOG, Settings
+from app.services.llm_errors import (
+    LLMError,
+    LLMUnavailableError,
+)
+from app.services.llm_errors import (
+    format_user_friendly_llm_error as _format_user_friendly_llm_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,41 +56,21 @@ class StreamTokenEvent:
 StreamEvent = StreamMetaEvent | StreamTokenEvent
 
 
-class LLMError(Exception):
-    def __init__(self, message: str, code: str = "llm_error", retryable: bool = False) -> None:
-        super().__init__(message)
-        self.message = message
-        self.code = code
-        self.retryable = retryable
-
-
-class LLMUnavailableError(LLMError):
-    def __init__(self, message: str, code: str = "all_models_unavailable") -> None:
-        super().__init__(message, code=code, retryable=False)
-
-
 def fallback_title_from_prompt(prompt: str) -> str:
-    cleaned = re.sub(r"\s+", " ", prompt).strip()
-    cleaned = re.sub(r"^[#>*`\-\s]+", "", cleaned)
+    cleaned = re.sub(r"^[#>*`\-\s]+", "", re.sub(r"\s+", " ", prompt).strip())
     if not cleaned:
         return "Nouvelle conversation"
-
     words = cleaned.split(" ")
     short = " ".join(words[:6])
     if len(short) > 60:
-        short = short[:57].rstrip(" ,;:-") + "…"
-    elif len(words) > 6:
-        short = short.rstrip(" ,;:-") + "…"
-    return short
+        return short[:57].rstrip(" ,;:-") + "…"
+    return short.rstrip(" ,;:-") + "…" if len(words) > 6 else short
 
 
 def _sanitize_generated_title(raw: str, prompt: str) -> str:
     first_line = raw.strip().splitlines()[0] if raw.strip() else ""
-    cleaned = first_line.strip(" \"'«»`*_#:-.")
-    cleaned = re.sub(r"\s+", " ", cleaned)
-    if not cleaned:
-        return fallback_title_from_prompt(prompt)
-    return cleaned[:80]
+    cleaned = re.sub(r"\s+", " ", first_line.strip(" \"'«»`*_#:-."))
+    return cleaned[:80] if cleaned else fallback_title_from_prompt(prompt)
 
 
 def _append_attachment_parts(
@@ -104,22 +91,17 @@ def _append_attachment_parts(
         parts.append(types.Part.from_text(text=f"[Pièce jointe: {att.filename}]"))
         parts.append(types.Part.from_bytes(data=att.data, mime_type=att.mime_type))
     elif att.extracted_text:
-        parts.append(
-            types.Part.from_text(
-                text=(
-                    f"[Document joint: {att.filename}]\n"
-                    f"{att.extracted_text}\n"
-                    f"[Fin du document: {att.filename}]"
-                )
-            )
+        text_block = (
+            f"[Document joint: {att.filename}]\n"
+            f"{att.extracted_text}\n"
+            f"[Fin du document: {att.filename}]"
         )
+        parts.append(types.Part.from_text(text=text_block))
     elif att.mime_type.startswith("image/"):
         parts.append(
             types.Part.from_text(
-                text=(
-                    f"[Image jointe: {att.filename} — contenu visuel indisponible "
-                    f"sur le modèle texte de secours]"
-                )
+                text=f"[Image jointe: {att.filename} — contenu visuel indisponible "
+                "sur le modèle texte de secours]"
             )
         )
     else:
@@ -268,9 +250,14 @@ class LLMService:
         if not _is_retryable_exception(exc):
             if isinstance(exc, LLMError):
                 raise exc
-            raise LLMError(str(exc), code="upstream_error", retryable=False) from exc
+            logger.warning("Non-retryable upstream LLM error on %s: %s", model_id, exc)
+            raise LLMError(
+                _format_user_friendly_llm_error(exc),
+                code="upstream_error",
+                retryable=False,
+            ) from exc
 
-        logger.info("Falling back from %s due to %s", model_id, exc)
+        logger.warning("Falling back from %s due to %s", model_id, exc)
 
     @staticmethod
     async def _close_iterator(iterator: AsyncIterator[str]) -> None:
@@ -316,10 +303,8 @@ class LLMService:
             finally:
                 await self._close_iterator(iterator)
 
-        reason = str(last_error) if last_error else "All fallback models failed."
-        raise LLMUnavailableError(
-            f"All free-tier models are currently unavailable or rate-limited ({reason})."
-        )
+        logger.warning("All fallback LLM models failed; last error: %s", last_error)
+        raise LLMUnavailableError(_format_user_friendly_llm_error(last_error))
 
     async def generate_title(self, user_prompt: str) -> str:
         fallback = fallback_title_from_prompt(user_prompt)

@@ -191,6 +191,7 @@ async def _prepare_rag_context(
             conversation_id=req.conversation_id,
             query=req.query,
             top_k=req.top_k,
+            expand_neighbors=True,
         )
     else:
         sources = await retrieve_hybrid(
@@ -200,6 +201,7 @@ async def _prepare_rag_context(
             conversation_id=req.conversation_id,
             query=req.query,
             top_k=req.top_k,
+            expand_neighbors=True,
         )
         graph_paths = []
     if not sources and not graph_paths:

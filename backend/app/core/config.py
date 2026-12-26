@@ -113,8 +113,8 @@ class Settings(BaseSettings):
     LLM_REQUEST_TIMEOUT_SECONDS: float = 90.0
     EMBEDDING_MODEL: str = "gemini-embedding-001"
     EMBEDDING_DIM: int = 768
-    RAG_TOP_K: int = 6
-    RAG_MAX_CHUNKS_PER_DOC: int = 1500
+    RAG_TOP_K: int = 8
+    RAG_MAX_CHUNKS_PER_DOC: int = 4000
     DEFAULT_MODEL_CHAIN: list[str] = Field(default_factory=lambda: list(DEFAULT_FALLBACK_CHAIN))
     FLAGSHIP_MODELS: list[str] = Field(default_factory=lambda: list(FLAGSHIP_MODEL_IDS))
 

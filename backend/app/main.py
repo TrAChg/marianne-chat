@@ -1,5 +1,7 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -63,12 +65,19 @@ def create_app(
     llm = llm_service or LLMService(settings=app_settings)
     embeddings = embedding_service or EmbeddingService(settings=app_settings)
 
+    background_tasks: set[asyncio.Task[Any]] = set()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await db_manager.init_db()
         try:
             yield
         finally:
+            pending = list(background_tasks)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
             await db_manager.dispose()
 
     application = FastAPI(
@@ -83,6 +92,7 @@ def create_app(
     application.state.rate_limiter = limiter
     application.state.llm_service = llm
     application.state.embedding_service = embeddings
+    application.state.background_tasks = background_tasks
 
     application.add_middleware(
         CORSMiddleware,

@@ -1,92 +1,62 @@
-import json
-import logging
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import combinations
 
-from sqlalchemy import bindparam, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.db.models import GraphEdge, GraphEntity
 from app.services.graph_candidates import tokenize
+from app.services.graph_loader import (
+    MAX_EDGES_PER_HOP,
+    EdgeRef,
+    EntityRef,
+    load_entities,
+    load_two_hop_edges,
+)
 from app.services.graph_paths import GraphPath
 from app.services.rag_context import STOPWORDS
 
-logger = logging.getLogger(__name__)
-
-MAX_SEEDS = 6
-MAX_EDGES_PER_HOP = 400
+MAX_SEEDS = 8
+MAX_PATHS = 16
 BRIDGE_ONE_HOP_BASE = 1000.0
 BRIDGE_TWO_HOP_BASE = 1100.0
 CROSS_PAGE_BONUS = 50.0
-_IN_BATCH_SIZE = 400
+SEMANTIC_RELATION_BONUS = 25.0
+CONNECTED_SUBGRAPH_BONUS = 15.0
+TYPED_SEMANTIC_RELATIONS: frozenset[str] = frozenset(
+    {
+        "uses",
+        "defines",
+        "depends_on",
+        "extends",
+        "contrasts_with",
+        "implements",
+        "part_of",
+        "computes",
+    }
+)
 _MIN_PREFIX_CHARS = 4
 
-
-@dataclass(frozen=True)
-class EntityRef:
-    id: str
-    name: str
-    canonical: str
-    attachment_id: str
-    chunk_ids: tuple[str, ...]
-    mention_count: int
-
-
-@dataclass(frozen=True)
-class EdgeRef:
-    id: str
-    source_id: str
-    target_id: str
-    relation: str
-    weight: float
-    attachment_id: str
-    chunk_id: str
-    page: int | None
-    excerpt: str
-
-    def other(self, node_id: str) -> str:
-        return self.target_id if node_id == self.source_id else self.source_id
+__all__ = [
+    "BRIDGE_ONE_HOP_BASE",
+    "BRIDGE_TWO_HOP_BASE",
+    "CONNECTED_SUBGRAPH_BONUS",
+    "CROSS_PAGE_BONUS",
+    "MAX_EDGES_PER_HOP",
+    "MAX_PATHS",
+    "MAX_SEEDS",
+    "SEMANTIC_RELATION_BONUS",
+    "TYPED_SEMANTIC_RELATIONS",
+    "EdgeRef",
+    "EntityRef",
+    "find_graph_paths",
+    "find_seed_entities",
+    "load_entities",
+    "load_two_hop_edges",
+]
 
 
 @dataclass(frozen=True)
 class _Candidate:
     priority: float
     edges: tuple[EdgeRef, ...]
-
-
-def _parse_chunk_ids(raw: str) -> tuple[str, ...]:
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        logger.warning("Failed to decode graph entity chunk_ids_json")
-        return ()
-    return tuple(str(item) for item in parsed) if isinstance(parsed, list) else ()
-
-
-async def load_entities(
-    db: AsyncSession,
-    client_id: str,
-    attachment_ids: list[str],
-) -> dict[str, EntityRef]:
-    if not attachment_ids:
-        return {}
-    stmt = select(GraphEntity).where(
-        GraphEntity.client_id == client_id,
-        GraphEntity.attachment_id.in_(attachment_ids),
-    )
-    rows = (await db.execute(stmt)).scalars().all()
-    return {
-        row.id: EntityRef(
-            id=row.id,
-            name=row.name,
-            canonical=row.canonical_name,
-            attachment_id=row.attachment_id,
-            chunk_ids=_parse_chunk_ids(row.chunk_ids_json),
-            mention_count=row.mention_count,
-        )
-        for row in rows
-    }
 
 
 def _match_score(entity: EntityRef, query_tokens: list[str], query_text: str) -> float:
@@ -173,54 +143,9 @@ def _anchor_entities(
     return chosen
 
 
-async def _load_edges_touching(
-    db: AsyncSession,
-    client_id: str,
-    attachment_ids: list[str],
-    node_ids: list[str],
-) -> list[EdgeRef]:
-    found: dict[str, EdgeRef] = {}
-    for start in range(0, len(node_ids), _IN_BATCH_SIZE):
-        batch = node_ids[start : start + _IN_BATCH_SIZE]
-        stmt = (
-            select(GraphEdge)
-            .where(
-                GraphEdge.client_id == client_id,
-                GraphEdge.attachment_id.in_(attachment_ids),
-                GraphEdge.source_entity_id.in_(bindparam("nodes", batch, expanding=True))
-                | GraphEdge.target_entity_id.in_(bindparam("nodes", batch, expanding=True)),
-            )
-            .order_by(GraphEdge.weight.desc(), GraphEdge.id)
-            .limit(MAX_EDGES_PER_HOP)
-        )
-        for row in (await db.execute(stmt)).scalars():
-            found[row.id] = EdgeRef(
-                id=row.id,
-                source_id=row.source_entity_id,
-                target_id=row.target_entity_id,
-                relation=row.relation,
-                weight=row.weight,
-                attachment_id=row.attachment_id,
-                chunk_id=row.evidence_chunk_id,
-                page=row.evidence_page,
-                excerpt=row.evidence_excerpt,
-            )
-    return list(found.values())
-
-
-async def load_two_hop_edges(
-    db: AsyncSession,
-    client_id: str,
-    attachment_ids: list[str],
-    seed_ids: list[str],
-) -> list[EdgeRef]:
-    first_hop = await _load_edges_touching(db, client_id, attachment_ids, seed_ids)
-    seed_set = set(seed_ids)
-    neighbors = sorted({edge.other(n) for edge in first_hop for n in seed_set if n in (
-        edge.source_id, edge.target_id)} - seed_set)  # fmt: skip
-    second_hop = await _load_edges_touching(db, client_id, attachment_ids, neighbors)
-    merged = {edge.id: edge for edge in [*first_hop, *second_hop]}
-    return list(merged.values())
+def _edge_score(edge: EdgeRef) -> float:
+    bonus = SEMANTIC_RELATION_BONUS if edge.relation in TYPED_SEMANTIC_RELATIONS else 0.0
+    return edge.weight + bonus
 
 
 def _adjacency(edges: list[EdgeRef]) -> dict[str, list[EdgeRef]]:
@@ -229,7 +154,7 @@ def _adjacency(edges: list[EdgeRef]) -> dict[str, list[EdgeRef]]:
         adjacency[edge.source_id].append(edge)
         adjacency[edge.target_id].append(edge)
     for neighbors in adjacency.values():
-        neighbors.sort(key=lambda e: (-e.weight, e.id))
+        neighbors.sort(key=lambda e: (-_edge_score(e), -e.weight, e.id))
     return adjacency
 
 
@@ -249,7 +174,7 @@ def _bridge_candidates(
     for a, b in combinations(dict.fromkeys(seed_ids), 2):
         direct = _best_between(adjacency, a, b)
         if direct is not None:
-            candidates.append(_Candidate(BRIDGE_ONE_HOP_BASE + direct.weight, (direct,)))
+            candidates.append(_Candidate(BRIDGE_ONE_HOP_BASE + _edge_score(direct), (direct,)))
         best: tuple[float, tuple[EdgeRef, ...]] | None = None
         for first in adjacency.get(a, []):
             mid = first.other(a)
@@ -258,7 +183,7 @@ def _bridge_candidates(
             second = _best_between(adjacency, mid, b)
             if second is None or second.id == first.id:
                 continue
-            total = first.weight + second.weight
+            total = _edge_score(first) + _edge_score(second)
             if best is None or total > best[0]:
                 best = (total, (first, second))
         if best is not None:
@@ -270,7 +195,7 @@ def _bridge_candidates(
 def _expansion_candidates(
     seed_ids: list[str],
     adjacency: dict[str, list[EdgeRef]],
-    per_seed: int = 2,
+    per_seed: int = 4,
 ) -> list[_Candidate]:
     seed_set = set(seed_ids)
     candidates: list[_Candidate] = []
@@ -288,9 +213,12 @@ def _expansion_candidates(
                 ),
                 None,
             )
-            candidates.append(_Candidate(edge.weight, (edge,)))
+            candidates.append(_Candidate(_edge_score(edge), (edge,)))
             if onward is not None:
-                candidates.append(_Candidate(onward.weight * 0.5, (edge, onward)))
+                chain_score = _edge_score(edge) + _edge_score(onward) * 0.6
+                if len(adjacency.get(neighbor, [])) >= 3:
+                    chain_score += CONNECTED_SUBGRAPH_BONUS
+                candidates.append(_Candidate(chain_score, (edge, onward)))
             taken += 1
             if taken >= per_seed:
                 break
@@ -302,22 +230,36 @@ def find_graph_paths(
     edges: list[EdgeRef],
     entities: dict[str, EntityRef],
     filenames: dict[str, str],
-    max_paths: int,
+    max_paths: int = MAX_PATHS,
 ) -> list[GraphPath]:
     adjacency = _adjacency(edges)
-    candidates = _bridge_candidates(seed_ids, adjacency) + _expansion_candidates(
-        seed_ids, adjacency
+    per_seed = min(8, max(6, (max_paths + 1) // max(len(seed_ids), 1)))
+    remaining = _bridge_candidates(seed_ids, adjacency) + _expansion_candidates(
+        seed_ids, adjacency, per_seed=per_seed
     )
-    candidates.sort(key=lambda c: (-c.priority, tuple(e.id for e in c.edges)))
     chosen: dict[str, GraphPath] = {}
-    for candidate in candidates:
-        fresh = [edge for edge in candidate.edges if edge.id not in chosen]
-        if not fresh or len(chosen) + len(fresh) > max_paths:
-            continue
-        for hop, edge in enumerate(candidate.edges, start=1):
+    chosen_nodes: set[str] = set()
+    while remaining and len(chosen) < max_paths:
+        best_idx = -1
+        best_key: tuple[float, tuple[str, ...]] | None = None
+        for idx, candidate in enumerate(remaining):
+            fresh = [edge for edge in candidate.edges if edge.id not in chosen]
+            if not fresh or len(chosen) + len(fresh) > max_paths:
+                continue
+            nodes = {n for e in candidate.edges for n in (e.source_id, e.target_id)}
+            conn_bonus = CONNECTED_SUBGRAPH_BONUS if nodes & chosen_nodes else 0.0
+            key = (-(candidate.priority + conn_bonus), tuple(e.id for e in candidate.edges))
+            if best_key is None or key < best_key:
+                best_key = key
+                best_idx = idx
+        if best_idx < 0:
+            break
+        picked = remaining.pop(best_idx)
+        for hop, edge in enumerate(picked.edges, start=1):
             if edge.id in chosen:
                 continue
             chosen[edge.id] = _to_graph_path(edge, hop, entities, filenames)
+            chosen_nodes.update((edge.source_id, edge.target_id))
     return list(chosen.values())
 
 

@@ -1,21 +1,28 @@
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
     enforce_rate_limit,
     get_db,
+    get_db_manager,
     get_embedding_service,
     get_file_processor,
     get_settings_dep,
+    schedule_background_task,
 )
 from app.core.config import Settings
 from app.core.session import resolve_client_id
+from app.db.database import DatabaseManager
 from app.db.models import Attachment
 from app.schemas.api import KnowledgeDocumentResponse
 from app.services.file_processor import FileProcessor
 from app.services.rag_embeddings import EmbeddingService
-from app.services.rag_store import delete_chunks_for_attachment, index_attachment
+from app.services.rag_store import (
+    backfill_attachment_embeddings,
+    delete_chunks_for_attachment,
+    index_attachment_fast,
+)
 
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
@@ -122,9 +129,11 @@ async def list_knowledge_documents(
     dependencies=[Depends(enforce_rate_limit)],
 )
 async def upload_knowledge_document(
+    request: Request,
     file: UploadFile = File(...),
     client_id: str = Depends(resolve_client_id),
     db: AsyncSession = Depends(get_db),
+    db_manager: DatabaseManager = Depends(get_db_manager),
     file_processor: FileProcessor = Depends(get_file_processor),
     embedding_service: EmbeddingService = Depends(get_embedding_service),
     settings: Settings = Depends(get_settings_dep),
@@ -142,7 +151,7 @@ async def upload_knowledge_document(
         is_knowledge_base=True,
     )
     db.add(attachment)
-    await index_attachment(
+    await index_attachment_fast(
         db,
         attachment,
         embedding_service,
@@ -150,6 +159,11 @@ async def upload_knowledge_document(
     )
     await db.commit()
     await db.refresh(attachment)
+    if attachment.embedding_status == "indexing":
+        schedule_background_task(
+            request,
+            backfill_attachment_embeddings(db_manager, attachment.id, embedding_service),
+        )
     return _to_knowledge_response(attachment)
 
 
@@ -159,9 +173,11 @@ async def upload_knowledge_document(
     dependencies=[Depends(enforce_rate_limit)],
 )
 async def load_demo_knowledge_document(
+    request: Request,
     response: Response,
     client_id: str = Depends(resolve_client_id),
     db: AsyncSession = Depends(get_db),
+    db_manager: DatabaseManager = Depends(get_db_manager),
     file_processor: FileProcessor = Depends(get_file_processor),
     embedding_service: EmbeddingService = Depends(get_embedding_service),
     settings: Settings = Depends(get_settings_dep),
@@ -198,7 +214,7 @@ async def load_demo_knowledge_document(
         is_knowledge_base=True,
     )
     db.add(attachment)
-    await index_attachment(
+    await index_attachment_fast(
         db,
         attachment,
         embedding_service,
@@ -206,6 +222,11 @@ async def load_demo_knowledge_document(
     )
     await db.commit()
     await db.refresh(attachment)
+    if attachment.embedding_status == "indexing":
+        schedule_background_task(
+            request,
+            backfill_attachment_embeddings(db_manager, attachment.id, embedding_service),
+        )
     response.status_code = status.HTTP_201_CREATED
     return _to_knowledge_response(attachment)
 
