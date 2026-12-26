@@ -455,3 +455,21 @@ def test_graph_extractor_keeps_heading_connectors_and_hyphen_line_wraps() -> Non
     assert ("bm25 dense retrieval", "uses", "write ahead logging") in {
         (e.source, e.relation, e.target) for e in graph.edges
     }
+
+
+def test_display_name_preserves_elided_and_hyphenated_boundary_words() -> None:
+    content = (
+        "# L'Intelligence artificielle\n"
+        "Texte de corps.\n\n"
+        "## Méthode de Type-A\n"
+        "Texte de corps.\n\n"
+        "## In-Memory Cache\n"
+        "Texte de corps.\n\n"
+        "## Chapitre sur les Modèles Linéaires\n"
+        "Texte de corps."
+    )
+    candidates = find_candidates(content)
+    assert candidates["intelligence artificielle"].name == "L'Intelligence artificielle"
+    assert candidates["methode de type"].name == "Méthode de Type-A"
+    assert candidates["memory cache"].name == "In-Memory Cache"
+    assert candidates["modeles lineaires"].name == "Modèles Linéaires"

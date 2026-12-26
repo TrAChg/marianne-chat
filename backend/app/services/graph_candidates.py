@@ -99,14 +99,12 @@ def _make_candidate(raw: str, shape: str) -> Candidate | None:
 def _display_name(raw: str, tokens: list[str], shape: str) -> str:
     if shape not in {"phrase", "heading"}:
         return raw
-    words = raw.split()
-    raw_tokens = [tokenize(word) for word in words]
-    kept = [word for word, toks in zip(words, raw_tokens, strict=True) if toks]
-    while kept and _is_noise_token(tokenize(kept[0])[0]):
+    kept = [(word, toks) for word in raw.split() if (toks := tokenize(word))]
+    while kept and all(_is_noise_token(tok) for tok in kept[0][1]):
         kept.pop(0)
-    while kept and _is_noise_token(tokenize(kept[-1])[-1]):
+    while kept and all(_is_noise_token(tok) for tok in kept[-1][1]):
         kept.pop()
-    return " ".join(kept) if kept else " ".join(tokens)
+    return " ".join(word for word, _ in kept) if kept else " ".join(tokens)
 
 
 def find_candidates(content: str) -> dict[str, Candidate]:
