@@ -57,8 +57,20 @@ _ACRONYM_STOPWORDS: frozenset[str] = frozenset(
         "delete", "create", "alter", "drop", "begin", "commit", "end", "default", "check",
         "unique", "primary", "foreign", "key",
         "rm", "rn", "rd", "rk", "rp", "rq",
+        "spam", "eggs", "foo", "bar", "baz", "qux", "abc", "xyz",
     }
 )  # fmt: skip
+_EDITORIAL_PREFIXES: tuple[tuple[str, ...], ...] = (
+    ("see",),
+    ("voir",),
+    ("for", "more"),
+    ("more", "details"),
+    ("next", "chapter"),
+    ("previous", "chapter"),
+    ("test", "your"),
+    ("chapter", "summary"),
+    ("plus", "de", "details"),
+)
 
 
 @dataclass(frozen=True)
@@ -101,10 +113,22 @@ def _is_valid_acronym(raw: str) -> bool:
     return not _ROMAN_RE.match(raw)
 
 
+def _has_editorial_prefix(tokens: list[str]) -> bool:
+    for prefix in _EDITORIAL_PREFIXES:
+        size = len(prefix)
+        if len(tokens) >= size and tuple(tokens[:size]) == prefix:
+            return True
+    return False
+
+
 def _make_candidate(raw: str, shape: str) -> Candidate | None:
     tokens = tokenize(raw)
     if shape in {"phrase", "heading"}:
+        if _has_editorial_prefix(tokens):
+            return None
         tokens = _trim_noise_edges(tokens)
+        if _has_editorial_prefix(tokens):
+            return None
         if len(tokens) < 2 or len(tokens) > MAX_ENTITY_WORDS:
             return None
         if any(tok.isdigit() for tok in tokens):

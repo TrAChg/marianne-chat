@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -162,4 +163,9 @@ async def make_client(tmp_path: Path):
     yield _factory
 
     for app in created_apps:
+        pending = list(getattr(app.state, "background_tasks", ()))
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         await app.state.db_manager.dispose()

@@ -25,7 +25,7 @@ def estimate_token_count(text: str) -> int:
     return max(1, len(text) // 3)
 
 
-def _build_token_safe_batches(texts: list[str]) -> list[list[str]]:
+def build_token_safe_batches(texts: list[str]) -> list[list[str]]:
     batches: list[list[str]] = []
     current_batch: list[str] = []
     current_tokens = 0
@@ -45,6 +45,9 @@ def _build_token_safe_batches(texts: list[str]) -> list[list[str]]:
     if current_batch:
         batches.append(current_batch)
     return batches
+
+
+_build_token_safe_batches = build_token_safe_batches
 
 
 def _is_transient_embed_error(exc: Exception) -> bool:
@@ -97,6 +100,10 @@ class EmbeddingService:
         self._client = client
         self.timeout_seconds = timeout_seconds
         self.retry_delay_seconds = max(0.0, retry_delay_seconds)
+
+    @property
+    def is_configured(self) -> bool:
+        return self._client is not None or bool(self.settings.GEMINI_API_KEY)
 
     def _get_client(self) -> Any | None:
         if self._client is not None:
@@ -160,6 +167,14 @@ class EmbeddingService:
                 logger.warning("Embedding batch failed: %s", exc)
                 return None
         return None
+
+    async def embed_document_batch(self, texts: list[str]) -> list[bytes] | None:
+        if not texts:
+            return []
+        client = self._get_client()
+        if client is None:
+            return None
+        return await self._embed_batch_with_retry(client, texts, "RETRIEVAL_DOCUMENT")
 
     async def embed_documents(self, texts: list[str]) -> list[bytes | None] | None:
         if not texts:

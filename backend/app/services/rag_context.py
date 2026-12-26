@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 
 MAX_EXCERPT_CHARS = 320
 MAX_FTS_QUERY_TOKENS = 16
+MAX_RAG_CONTEXT_CHARS = 22_000
 _WORD_TOKEN_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
 _PROMPT_TAG_RE = re.compile(
     r"</?\s*(?:knowledge_graph_paths|retrieved_context)\s*>", flags=re.IGNORECASE
@@ -56,6 +57,7 @@ class RetrievedSource:
     score: float
     retrieval_mode: str
     content: str = ""
+    chunk_index: int | None = None
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -183,19 +185,59 @@ def format_graph_paths(graph_paths: list[GraphPath]) -> str:
     return f"<knowledge_graph_paths>\n{body}\n</knowledge_graph_paths>"
 
 
+def sort_sources_reading_order(sources: list[RetrievedSource]) -> list[RetrievedSource]:
+    if len(sources) <= 1:
+        return list(sources)
+    attachment_order: dict[str, int] = {}
+    for source in sources:
+        if source.attachment_id not in attachment_order:
+            attachment_order[source.attachment_id] = len(attachment_order)
+    return sorted(
+        sources,
+        key=lambda s: (
+            attachment_order[s.attachment_id],
+            s.page_number or 0,
+            s.chunk_index if s.chunk_index is not None else s.index,
+        ),
+    )
+
+
+def enforce_context_budget(
+    sources: list[RetrievedSource],
+    max_context_chars: int = MAX_RAG_CONTEXT_CHARS,
+) -> list[RetrievedSource]:
+    if not sources or max_context_chars <= 0:
+        return []
+    kept: list[RetrievedSource] = []
+    used_chars = 0
+    for source in sources:
+        body_len = len(source.content or source.excerpt)
+        if kept and used_chars + body_len > max_context_chars:
+            continue
+        kept.append(source)
+        used_chars += body_len
+    return kept
+
+
 def format_rag_context(
     sources: list[RetrievedSource],
     graph_paths: list[GraphPath] | None = None,
+    *,
+    max_context_chars: int = MAX_RAG_CONTEXT_CHARS,
 ) -> str:
     if not sources and not graph_paths:
         return ""
 
     sections: list[str] = []
-    if graph_paths:
-        sections.append(format_graph_paths(graph_paths))
+    graph_block = format_graph_paths(graph_paths) if graph_paths else ""
+    if graph_block:
+        sections.append(graph_block)
     if sources:
+        remaining_budget = max(2000, max_context_chars - len(graph_block))
+        budgeted = enforce_context_budget(sources, max_context_chars=remaining_budget)
+        ordered = sort_sources_reading_order(budgeted)
         blocks: list[str] = []
-        for source in sources:
+        for source in ordered:
             page_label = f" (page {source.page_number})" if source.page_number is not None else ""
             safe_filename = _sanitize_graph_text(source.filename)
             safe_body = _sanitize_prompt_text(source.content or source.excerpt)

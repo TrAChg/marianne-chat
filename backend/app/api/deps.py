@@ -1,5 +1,6 @@
-from collections.abc import AsyncIterator
-from typing import cast
+import asyncio
+from collections.abc import AsyncIterator, Coroutine
+from typing import Any, cast
 
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,6 +42,17 @@ def get_embedding_service(request: Request) -> EmbeddingService:
 
 def get_rate_limiter(request: Request) -> SlidingWindowRateLimiter:
     return cast(SlidingWindowRateLimiter, request.app.state.rate_limiter)
+
+
+def schedule_background_task(
+    request: Request,
+    coro: Coroutine[Any, Any, Any],
+) -> asyncio.Task[Any]:
+    tasks = cast(set[asyncio.Task[Any]], request.app.state.background_tasks)
+    task = asyncio.create_task(coro)
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return task
 
 
 def enforce_rate_limit(

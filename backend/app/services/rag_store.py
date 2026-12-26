@@ -1,18 +1,12 @@
 import asyncio
 import re
 
-from sqlalchemy import and_, bindparam, delete, or_, select, text, update
+from sqlalchemy import and_, bindparam, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Attachment, DocumentChunk, new_uuid
-from app.services.graph_extractor import GraphChunk
-from app.services.graph_index import (
-    delete_graph_for_attachment,
-    index_attachment_graph,
-    link_graph_to_conversation,
-)
-from app.services.rag_chunker import DEFAULT_MAX_CHUNKS, chunk_document_text
+from app.db.models import Attachment, DocumentChunk
 from app.services.rag_context import (
+    MAX_RAG_CONTEXT_CHARS,
     RetrievedSource,
     build_fts5_queries,
     extract_query_tokens,
@@ -25,6 +19,15 @@ from app.services.rag_embeddings import (
     cosine_similarity_packed,
     unpack_embedding,
 )
+from app.services.rag_expansion import expand_neighbor_chunks
+from app.services.rag_indexing import (
+    backfill_attachment_embeddings,
+    delete_chunks_for_attachment,
+    delete_chunks_for_conversation,
+    index_attachment,
+    index_attachment_fast,
+    link_attachment_chunks_to_conversation,
+)
 from app.services.toc_detection import is_toc_like_chunk
 
 RRF_K = 60
@@ -33,146 +36,21 @@ TOC_SCORE_MULTIPLIER = 0.35
 _SQLITE_IN_BATCH_SIZE = 400
 _FUZZY_MIN_TRIGRAM_SCORE = 0.45
 _WORD_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
-__all__ = ["RetrievedSource", "format_rag_context", "is_toc_like_chunk"]
 
-
-async def _delete_fts_rows(db: AsyncSession, chunk_ids: list[str]) -> None:
-    if not chunk_ids:
-        return
-    stmt = text("DELETE FROM document_chunks_fts WHERE chunk_id IN :chunk_ids").bindparams(
-        bindparam("chunk_ids", expanding=True)
-    )
-    for start in range(0, len(chunk_ids), _SQLITE_IN_BATCH_SIZE):
-        batch = chunk_ids[start : start + _SQLITE_IN_BATCH_SIZE]
-        await db.execute(stmt, {"chunk_ids": batch})
-
-
-async def delete_chunks_for_attachment(db: AsyncSession, attachment_id: str) -> None:
-    await delete_graph_for_attachment(db, attachment_id)
-    stmt = select(DocumentChunk.id).where(DocumentChunk.attachment_id == attachment_id)
-    chunk_ids = list((await db.execute(stmt)).scalars())
-    if not chunk_ids:
-        return
-    await _delete_fts_rows(db, chunk_ids)
-    await db.execute(delete(DocumentChunk).where(DocumentChunk.attachment_id == attachment_id))
-
-
-async def delete_chunks_for_conversation(
-    db: AsyncSession,
-    conversation_id: str,
-    client_id: str,
-) -> None:
-    conv_att_ids = (
-        select(Attachment.id)
-        .where(
-            Attachment.conversation_id == conversation_id,
-            Attachment.client_id == client_id,
-            Attachment.is_knowledge_base.is_(False),
-        )
-        .scalar_subquery()
-    )
-    stmt = select(DocumentChunk.id).where(
-        DocumentChunk.client_id == client_id,
-        DocumentChunk.is_knowledge_base.is_(False),
-        or_(
-            DocumentChunk.conversation_id == conversation_id,
-            DocumentChunk.attachment_id.in_(conv_att_ids),
-        ),
-    )
-    chunk_ids = list((await db.execute(stmt)).scalars())
-    if not chunk_ids:
-        return
-    await _delete_fts_rows(db, chunk_ids)
-    for start in range(0, len(chunk_ids), _SQLITE_IN_BATCH_SIZE):
-        batch = chunk_ids[start : start + _SQLITE_IN_BATCH_SIZE]
-        await db.execute(delete(DocumentChunk).where(DocumentChunk.id.in_(batch)))
-
-
-async def index_attachment(
-    db: AsyncSession,
-    attachment: Attachment,
-    embedding_service: EmbeddingService,
-    *,
-    max_chunks: int = DEFAULT_MAX_CHUNKS,
-) -> int:
-    chunks = (
-        await asyncio.to_thread(
-            chunk_document_text, attachment.extracted_text, max_chunks=max_chunks
-        )
-        if attachment.extracted_text and attachment.extracted_text.strip()
-        else []
-    )
-    if not chunks:
-        attachment.chunk_count = 0
-        attachment.embedding_status = "none"
-        return 0
-
-    vectors = await embedding_service.embed_documents([c.content for c in chunks])
-    await delete_chunks_for_attachment(db, attachment.id)
-
-    fts_rows: list[dict[str, str]] = []
-    graph_chunks: list[GraphChunk] = []
-    embedded_count = 0
-    for idx, chunk in enumerate(chunks):
-        chunk_id = new_uuid()
-        vec = vectors[idx] if (vectors is not None and idx < len(vectors)) else None
-        if vec is not None:
-            embedded_count += 1
-        db.add(
-            DocumentChunk(
-                id=chunk_id,
-                attachment_id=attachment.id,
-                client_id=attachment.client_id,
-                conversation_id=attachment.conversation_id,
-                is_knowledge_base=attachment.is_knowledge_base,
-                chunk_index=chunk.chunk_index,
-                page_number=chunk.page_number,
-                content=chunk.content,
-                embedding=vec,
-            )
-        )
-        graph_chunks.append(GraphChunk(chunk_id, chunk.page_number, chunk.content))
-        fts_rows.append(
-            {"chunk_id": chunk_id, "client_id": attachment.client_id, "content": chunk.content}
-        )
-
-    attachment.chunk_count = len(chunks)
-    if embedded_count == len(chunks):
-        attachment.embedding_status = "indexed"
-    elif embedded_count > 0:
-        attachment.embedding_status = "partial"
-    else:
-        attachment.embedding_status = "bm25_only"
-    await db.flush()
-    await db.execute(
-        text(
-            "INSERT INTO document_chunks_fts (chunk_id, client_id, content) "
-            "VALUES (:chunk_id, :client_id, :content)"
-        ),
-        fts_rows,
-    )
-    await index_attachment_graph(db, attachment, graph_chunks)
-    return len(chunks)
-
-
-async def link_attachment_chunks_to_conversation(
-    db: AsyncSession,
-    client_id: str,
-    conversation_id: str,
-    attachment_ids: list[str],
-) -> None:
-    if not attachment_ids:
-        return
-    await link_graph_to_conversation(db, client_id, conversation_id, attachment_ids)
-    await db.execute(
-        update(DocumentChunk)
-        .where(
-            DocumentChunk.attachment_id.in_(attachment_ids),
-            DocumentChunk.client_id == client_id,
-            DocumentChunk.is_knowledge_base.is_(False),
-        )
-        .values(conversation_id=conversation_id)
-    )
+__all__ = [
+    "MAX_RAG_CONTEXT_CHARS",
+    "RetrievedSource",
+    "backfill_attachment_embeddings",
+    "delete_chunks_for_attachment",
+    "delete_chunks_for_conversation",
+    "expand_neighbor_chunks",
+    "format_rag_context",
+    "index_attachment",
+    "index_attachment_fast",
+    "is_toc_like_chunk",
+    "link_attachment_chunks_to_conversation",
+    "retrieve_hybrid",
+]
 
 
 async def _query_bm25_ranks(
@@ -355,6 +233,7 @@ def _fuse_ranks(
                 score=round(score, 6),
                 retrieval_mode=mode,
                 content=chunk.content,
+                chunk_index=chunk.chunk_index,
             )
         )
     return results
@@ -367,7 +246,8 @@ async def retrieve_hybrid(
     client_id: str,
     conversation_id: str,
     query: str,
-    top_k: int = 6,
+    top_k: int = 8,
+    expand_neighbors: bool = False,
 ) -> list[RetrievedSource]:
     if not query.strip() or top_k <= 0:
         return []
@@ -425,4 +305,7 @@ async def retrieve_hybrid(
             _compute_fuzzy_ranks, fuzzy_inputs, query_tokens, branch_limit
         )
 
-    return _fuse_ranks(candidates_by_id, dense_ranks, bm25_ranks, top_k, fuzzy_ranks=fuzzy_ranks)
+    ranked = _fuse_ranks(candidates_by_id, dense_ranks, bm25_ranks, top_k, fuzzy_ranks=fuzzy_ranks)
+    if expand_neighbors:
+        return await expand_neighbor_chunks(db, client_id, ranked, query=query)
+    return ranked
