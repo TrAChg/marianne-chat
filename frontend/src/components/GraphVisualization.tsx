@@ -270,7 +270,7 @@ export function GraphVisualization({ graphPaths }: GraphVisualizationProps) {
         <>
           <div className="max-h-[360px] overflow-auto rounded-[2px] bg-[var(--mc-canvas)]">
             <svg
-              role="img"
+              role="group"
               aria-label={`Graphe de connaissances : ${layout.nodes.length} nœuds et ${layout.edges.length} liens`}
               viewBox={`0 0 ${layout.width} ${layout.height}`}
               style={{ width: `${zoomPercent}%` }}

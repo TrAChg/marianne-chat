@@ -68,7 +68,7 @@ describe("GraphVisualization", () => {
     render(<GraphVisualization graphPaths={SAMPLE_GRAPH_PATHS} />);
 
     expect(screen.getByText("3 nœuds · 2 liens")).toBeInTheDocument();
-    const svg = screen.getByRole("img", { name: /Graphe de connaissances : 3 nœuds et 2 liens/i });
+    const svg = screen.getByRole("group", { name: /Graphe de connaissances : 3 nœuds et 2 liens/i });
     expect(svg).toBeInTheDocument();
     expect(screen.getByText("SQLite FTS5")).toBeInTheDocument();
     expect(screen.getByText("Reciprocal Rank Fusion")).toBeInTheDocument();
@@ -111,13 +111,13 @@ describe("GraphVisualization", () => {
     expect(svg.style.width).toBe("85%");
 
     await user.click(screen.getByRole("button", { name: "Liste" }));
-    expect(screen.queryByRole("img", { name: /Graphe de connaissances/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /Graphe de connaissances/i })).not.toBeInTheDocument();
     expect(
       screen.getByText(/Le score RRF dépend du classement lexical BM25 et de la similarité cosinus/i)
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Graphe" }));
-    expect(screen.getByRole("img", { name: /Graphe de connaissances/i })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: /Graphe de connaissances/i })).toBeInTheDocument();
   });
 
   it("handles empty graph paths without crashing and trims edge endpoints outside node pills", () => {
