@@ -26,7 +26,9 @@ _SAME_SENTENCE_WEIGHT = 1.0
 _SAME_CHUNK_WEIGHT = 0.4
 _EXPLICIT_WEIGHT = 3.0
 _SENTENCE_BREAK_RE = re.compile(r"[.!?;](?:\s|$)|\n{2,}")
-_INTRA_PHRASE_SEP_RE = re.compile(r"^(?:[ \t]+|[ \t]*\r?\n[ \t]*|[ \t]*[-–'’][ \t]*)$")
+_INTRA_PHRASE_SEP_RE = re.compile(
+    r"^(?:[ \t]+|[ \t]*[-–—'’/&+]?[ \t]*\r?\n[ \t]*|[ \t]*[-–—'’/&+][ \t]*)$"
+)
 _END_BOUNDARY = r"(?:\b|(?<=['’]))"
 
 # (pattern on accent-folded gap text, relation, subject/object reversed)

@@ -425,3 +425,39 @@ def test_graph_extractor_rejects_cross_sentence_multi_word_mentions() -> None:
     assert not any(
         e.chunk_id == "c-2" and "data model" in (e.source, e.target) for e in graph.edges
     )
+
+
+def test_graph_extractor_keeps_heading_connectors_and_hyphen_line_wraps() -> None:
+    chunks = [
+        GraphChunk(
+            chunk_id="c-1",
+            page_number=1,
+            content=(
+                "# Encoder/Decoder Architecture\n"
+                "Write-Ahead Logging supports reliable checkpoints.\n\n"
+                "## Bias & Variance Tradeoff\n"
+                "Discussion of regularization.\n\n"
+                "## BM25 + Dense Retrieval\n"
+                "Overview of hybrid search."
+            ),
+        ),
+        GraphChunk(
+            chunk_id="c-2",
+            page_number=2,
+            content=(
+                "The Encoder/Decoder Architecture balances the Bias & Variance Tradeoff. "
+                "BM25 + Dense Retrieval uses Write-\nAhead Logging for durable state."
+            ),
+        ),
+    ]
+
+    graph = extract_graph(chunks)
+    by_canonical = {e.canonical_name: e for e in graph.entities}
+    assert "encoder decoder architecture" in by_canonical
+    assert "bias variance tradeoff" in by_canonical
+    assert "bm25 dense retrieval" in by_canonical
+    assert "write ahead logging" in by_canonical
+    assert "c-2" in by_canonical["write ahead logging"].chunk_ids
+    assert ("bm25 dense retrieval", "uses", "write ahead logging") in {
+        (e.source, e.relation, e.target) for e in graph.edges
+    }
