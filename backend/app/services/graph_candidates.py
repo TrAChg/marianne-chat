@@ -8,16 +8,22 @@ MAX_ENTITY_WORDS = 6
 _COMBINING_RE = re.compile(r"[\u0300-\u036f]")
 TOKEN_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
 
-_ACRONYM_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,7}\b")
-_MIXED_CASE_RE = re.compile(r"\b(?:[a-z]+[A-Z]|[A-Z][a-z0-9]+[A-Z])[A-Za-z0-9]*\b")
-_HYPHEN_RE = re.compile(r"\b[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+\b")
-_TITLE_WORD = r"[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*"
+_UPPER = r"A-ZÀ-ÖØ-ÞŒŸ"
+_LOWER = r"a-zß-öø-ÿœ"
+_ALNUM = rf"{_UPPER}{_LOWER}0-9"
+
+_ACRONYM_RE = re.compile(rf"\b[{_UPPER}][{_UPPER}0-9]{{1,7}}\b")
+_MIXED_CASE_RE = re.compile(
+    rf"\b(?:[{_LOWER}]+[{_UPPER}]|[{_UPPER}][{_LOWER}0-9]+[{_UPPER}])[{_ALNUM}]*\b"
+)
+_HYPHEN_RE = re.compile(rf"\b[{_UPPER}][{_ALNUM}]*(?:-[{_ALNUM}]+)+\b")
+_TITLE_WORD = rf"[{_UPPER}][{_ALNUM}]*[{_LOWER}][{_ALNUM}]*(?:-[{_ALNUM}]+)*"
 _TITLE_PHRASE_RE = re.compile(rf"\b{_TITLE_WORD}(?:[ \t]+{_TITLE_WORD}){{1,4}}\b")
 _HEADING_RE = re.compile(
     r"(?:^|\n\n|\n(?=#{1,6}\s))[ \t]*(?:#{1,6}[ \t]+|\d+(?:\.\d+)*\.?[ \t]+)?"
-    r"([A-ZÀ-ÖØ-Þ][^\n.!?:;,()]{2,70})[ \t]*(?=\n|$)"
+    rf"([{_UPPER}][^\n.!?:;,()]{{2,70}})[ \t]*(?=\n|$)"
 )
-_ROMAN_RE = re.compile(r"^M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$")
+_ROMAN_RE = re.compile(r"^(?=.)X{0,3}(?:IX|IV|V?I{0,3})$")
 
 _GENERIC_TERMS: frozenset[str] = frozenset(
     {

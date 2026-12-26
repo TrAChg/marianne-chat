@@ -87,7 +87,7 @@ export function SourceCitations({
           </button>
 
           {graphOpen && (
-            <ul className="mt-2 space-y-1.5 border-t border-[var(--mc-border-subtle)] pt-2">
+            <ul className="mt-2 space-y-1.5 border-t border-[var(--mc-surface-active)] pt-2">
               {graphPaths.map((path, idx) => (
                 <li
                   key={`${path.evidence_chunk_id}-${path.source_entity}-${path.target_entity}-${idx}`}

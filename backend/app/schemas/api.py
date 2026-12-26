@@ -85,29 +85,6 @@ class GraphPathResponse(BaseModel):
     evidence_excerpt: str
 
 
-class GraphEntitySummaryResponse(BaseModel):
-    name: str
-    entity_type: str
-    mention_count: int
-
-
-class GraphEdgeSummaryResponse(BaseModel):
-    source: str
-    relation: str
-    target: str
-    weight: float
-    page_number: int | None = None
-
-
-class AttachmentGraphResponse(BaseModel):
-    attachment_id: str
-    filename: str
-    entity_count: int
-    edge_count: int
-    top_entities: list[GraphEntitySummaryResponse] = Field(default_factory=list)
-    top_edges: list[GraphEdgeSummaryResponse] = Field(default_factory=list)
-
-
 class AttachmentTextResponse(BaseModel):
     id: str
     filename: str

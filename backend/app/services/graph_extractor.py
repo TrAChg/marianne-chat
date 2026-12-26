@@ -26,29 +26,33 @@ _SAME_SENTENCE_WEIGHT = 1.0
 _SAME_CHUNK_WEIGHT = 0.4
 _EXPLICIT_WEIGHT = 3.0
 _SENTENCE_BREAK_RE = re.compile(r"[.!?;](?:\s|$)|\n{2,}")
+_INTRA_PHRASE_SEP_RE = re.compile(r"^(?:[ \t]+|[ \t]*\r?\n[ \t]*|[ \t]*[-–'’][ \t]*)$")
+_END_BOUNDARY = r"(?:\b|(?<=['’]))"
 
 # (pattern on accent-folded gap text, relation, subject/object reversed)
 _RELATION_RULES: tuple[tuple[re.Pattern[str], str, bool], ...] = tuple(
-    (re.compile(pattern), relation, reversed_)
+    (re.compile(rf"\b(?:{pattern}){_END_BOUNDARY}"), relation, reversed_)
     for pattern, relation, reversed_ in (
-        (r"\b(?:is used by|est utilise[es]? par)\b", "uses", True),
-        (r"\b(?:is computed by|est calcule[es]? par|is estimated by|est estime[es]? par)\b",
+        (r"is used by|(?:est|sont) utilisee?s? par", "uses", True),
+        (r"is computed by|(?:est|sont) calculee?s? par|is estimated by|(?:est|sont) estimee?s? par"
+         r"|deriv(?:es?|ed) from|derive(?:nt)? (?:de|d['’])",
          "computes", True),
-        (r"\b(?:is implemented by|est implemente[es]? par)\b", "implements", True),
-        (r"\b(?:uses?|using|utilis\w+|employs?|emploie\w*|leverages?)\b", "uses", False),
-        (r"\b(?:defines?|defined as|definit|definissent|denotes?|stands for)\b",
+        (r"is implemented by|(?:est|sont) implementee?s? par", "implements", True),
+        (r"uses?|using|utilis\w+|employs?|emploie\w*|leverages?", "uses", False),
+        (r"defines?|defined as|definit|definissent|denotes?|stands for",
          "defines", False),
-        (r"\b(?:depends? on|relies on|requires?|depend de|dependent de|necessite\w*|requiert"
-         r"|repose sur|s appuie sur)\b", "depends_on", False),
-        (r"\b(?:extends?|generali[sz]es?|etend\w*|extension de|builds? on)\b",
+        (r"depends? on|rel(?:ies|y) on|requires?|depend(?:ent)? (?:de|d['’])|necessite\w*"
+         r"|requier(?:t|ent)|repose(?:nt)? sur|s['’\s]appuie(?:nt)? sur", "depends_on", False),
+        (r"extends?|generali[sz]es?|etend\w*|extension (?:de|d['’])|builds? on",
          "extends", False),
-        (r"\b(?:contrasts? with|unlike|versus|vs|differs? from|s oppose a|contrairement a"
-         r"|different[es]? de)\b", "contrasts_with", False),
-        (r"\b(?:implements?|implemente\w*|realise\w*|realizes?)\b", "implements", False),
-        (r"\b(?:is part of|part of|belongs? to|component of|composant de|fait partie de"
-         r"|partie de|inclus dans|included in)\b", "part_of", False),
-        (r"\b(?:computes?|calculates?|calcule\w*|estimates?|estime\w*|produces?|yields?"
-         r"|derives? from)\b", "computes", False),
+        (r"contrasts? with|unlike|versus|vs|differs? from|s['’\s]oppose(?:nt)? a|contrairement a"
+         r"|differente?s? (?:de|d['’])", "contrasts_with", False),
+        (r"implements?|implemente\w*|realise\w*|realizes?", "implements", False),
+        (r"is part of|part of|belongs? to|component of|composant (?:de|d['’])"
+         r"|fait partie (?:de|d['’])|partie (?:de|d['’])|inclus dans|included in",
+         "part_of", False),
+        (r"computes?|calculates?|calcule\w*|estimates?|estime\w*|produces?|yields?",
+         "computes", False),
     )
 )  # fmt: skip
 
@@ -170,6 +174,18 @@ def _build_phrase_index(
     return index
 
 
+def _is_contiguous_phrase(
+    folded: str,
+    matches: list[re.Match[str]],
+    start: int,
+    size: int,
+) -> bool:
+    return all(
+        _INTRA_PHRASE_SEP_RE.match(folded[matches[k].end() : matches[k + 1].start()]) is not None
+        for k in range(start, start + size - 1)
+    )
+
+
 def _find_mentions(
     folded: str,
     index: dict[str, list[tuple[tuple[str, ...], int]]],
@@ -181,8 +197,11 @@ def _find_mentions(
     while i < len(words):
         hit = None
         for tokens, ent_idx in index.get(words[i], ()):
-            if tuple(words[i : i + len(tokens)]) == tokens:
-                hit = (len(tokens), ent_idx)
+            size = len(tokens)
+            if tuple(words[i : i + size]) == tokens and _is_contiguous_phrase(
+                folded, matches, i, size
+            ):
+                hit = (size, ent_idx)
                 break
         if hit is None:
             i += 1

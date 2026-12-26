@@ -50,7 +50,6 @@ async def _run_single_query(
     db_manager: DatabaseManager,
     embedding_service: EmbeddingService,
     client_id: str,
-    attachment_id: str,
     query: str,
     top_k: int,
 ) -> dict[str, Any]:
@@ -73,7 +72,6 @@ async def _run_single_query(
             client_id=client_id,
             conversation_id="",
             query=query,
-            attachment_ids=[attachment_id],
             top_k=top_k,
         )
         graph_ms = round((time.perf_counter() - t1) * 1000, 2)
@@ -148,9 +146,7 @@ async def run_benchmark(pdf_path: Path, queries: list[str], top_k: int) -> dict[
                 )
 
             results = [
-                await _run_single_query(
-                    db_manager, embedding_service, client_id, attachment_id, q, top_k
-                )
+                await _run_single_query(db_manager, embedding_service, client_id, q, top_k)
                 for q in queries
             ]
         finally:

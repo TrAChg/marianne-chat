@@ -3,14 +3,12 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from app.db.models import Attachment, GraphEdge, GraphEntity, new_uuid
 from app.services.graph_extractor import ExtractedGraph, GraphChunk, extract_graph
 
-SUMMARY_TOP_N = 20
 _INSERT_BATCH_SIZE = 200
 
 
@@ -108,62 +106,8 @@ async def link_graph_to_conversation(
         )
 
 
-async def _count(db: AsyncSession, model: Any, client_id: str, attachment_id: str) -> int:
-    stmt = select(func.count()).where(
-        model.client_id == client_id, model.attachment_id == attachment_id
-    )
-    return int((await db.execute(stmt)).scalar_one())
-
-
-async def get_graph_summary(
-    db: AsyncSession,
-    client_id: str,
-    attachment: Attachment,
-) -> dict[str, Any]:
-    entity_count = await _count(db, GraphEntity, client_id, attachment.id)
-    edge_count = await _count(db, GraphEdge, client_id, attachment.id)
-    source = aliased(GraphEntity)
-    target = aliased(GraphEntity)
-    edge_stmt = (
-        select(GraphEdge, source.name, target.name)
-        .join(source, GraphEdge.source_entity_id == source.id)
-        .join(target, GraphEdge.target_entity_id == target.id)
-        .where(GraphEdge.client_id == client_id, GraphEdge.attachment_id == attachment.id)
-        .order_by(GraphEdge.weight.desc(), GraphEdge.id)
-    )
-    edge_rows = (await db.execute(edge_stmt.limit(SUMMARY_TOP_N))).all()
-    entity_stmt = (
-        select(GraphEntity)
-        .where(GraphEntity.client_id == client_id, GraphEntity.attachment_id == attachment.id)
-        .order_by(GraphEntity.mention_count.desc(), GraphEntity.canonical_name)
-        .limit(SUMMARY_TOP_N)
-    )
-    top_entities = (await db.execute(entity_stmt)).scalars().all()
-    return {
-        "attachment_id": attachment.id,
-        "filename": attachment.filename,
-        "entity_count": entity_count,
-        "edge_count": edge_count,
-        "top_entities": [
-            {"name": e.name, "entity_type": e.entity_type, "mention_count": e.mention_count}
-            for e in top_entities
-        ],
-        "top_edges": [
-            {
-                "source": src,
-                "relation": edge.relation,
-                "target": tgt,
-                "weight": edge.weight,
-                "page_number": edge.evidence_page,
-            }
-            for edge, src, tgt in edge_rows
-        ],
-    }
-
-
 __all__ = [
     "delete_graph_for_attachment",
-    "get_graph_summary",
     "index_attachment_graph",
     "link_graph_to_conversation",
 ]

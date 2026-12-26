@@ -6,7 +6,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Attachment, DocumentChunk
 from app.services.graph_index import (
     delete_graph_for_attachment,
-    get_graph_summary,
     index_attachment_graph,
     link_graph_to_conversation,
 )
@@ -29,14 +28,9 @@ async def _load_scoped_attachments(
     db: AsyncSession,
     client_id: str,
     conversation_id: str | None,
-    attachment_ids: list[str] | None,
 ) -> dict[str, str]:
     stmt = select(Attachment.id, Attachment.filename).where(Attachment.client_id == client_id)
-    if attachment_ids is not None:
-        if not attachment_ids:
-            return {}
-        stmt = stmt.where(Attachment.id.in_(attachment_ids))
-    elif conversation_id:
+    if conversation_id:
         stmt = stmt.where(
             or_(
                 Attachment.is_knowledge_base.is_(True),
@@ -116,7 +110,6 @@ async def retrieve_graph_rag(
     client_id: str,
     conversation_id: str | None,
     query: str,
-    attachment_ids: list[str] | None = None,
     top_k: int = 6,
     max_bridge_chunks: int = DEFAULT_MAX_BRIDGE_CHUNKS,
     max_paths: int = DEFAULT_MAX_GRAPH_PATHS,
@@ -133,7 +126,7 @@ async def retrieve_graph_rag(
         top_k=top_k,
     )
 
-    filenames = await _load_scoped_attachments(db, client_id, conversation_id, attachment_ids)
+    filenames = await _load_scoped_attachments(db, client_id, conversation_id)
     allowed_ids = list(filenames)
     if not allowed_ids:
         return baseline_sources, []
@@ -172,7 +165,6 @@ async def retrieve_graph_rag(
 __all__ = [
     "GraphPath",
     "delete_graph_for_attachment",
-    "get_graph_summary",
     "index_attachment_graph",
     "link_graph_to_conversation",
     "retrieve_graph_rag",

@@ -107,6 +107,27 @@ def _match_score(entity: EntityRef, query_tokens: list[str], query_text: str) ->
     return 0.0
 
 
+def _select_diverse_seeds(scored: list[tuple[float, EntityRef]]) -> list[EntityRef]:
+    by_canonical: dict[str, list[EntityRef]] = defaultdict(list)
+    for _, entity in scored:
+        by_canonical[entity.canonical].append(entity)
+    seeds: list[EntityRef] = []
+    groups = list(by_canonical.values())
+    depth = 0
+    while len(seeds) < MAX_SEEDS:
+        added = False
+        for group in groups:
+            if depth < len(group):
+                seeds.append(group[depth])
+                added = True
+                if len(seeds) >= MAX_SEEDS:
+                    break
+        if not added:
+            break
+        depth += 1
+    return seeds
+
+
 def find_seed_entities(
     query: str,
     entities: dict[str, EntityRef],
@@ -119,27 +140,37 @@ def find_seed_entities(
         for entity in entities.values()
         if (score := _match_score(entity, query_tokens, query_text)) >= 1.5
     ]
-    scored.sort(key=lambda item: (-item[0], -item[1].mention_count, item[1].canonical))
-    seeds = [entity for _, entity in scored[:MAX_SEEDS]]
-    if len({seed.canonical for seed in seeds}) <= 1:
-        seeds.extend(_anchor_entities(entities, anchor_chunk_ids, {s.id for s in seeds}))
+    scored.sort(key=lambda item: (-item[0], -item[1].mention_count, item[1].canonical, item[1].id))
+    seeds = _select_diverse_seeds(scored)
+    seen_canonicals = {seed.canonical for seed in seeds}
+    if len(seen_canonicals) <= 1:
+        seeds.extend(_anchor_entities(entities, anchor_chunk_ids, seen_canonicals))
     return seeds
 
 
 def _anchor_entities(
     entities: dict[str, EntityRef],
     anchor_chunk_ids: list[str],
-    exclude: set[str],
+    exclude_canonicals: set[str],
     limit: int = 2,
 ) -> list[EntityRef]:
     anchors = set(anchor_chunk_ids[:2])
     pool = [
         entity
         for entity in entities.values()
-        if entity.id not in exclude and anchors.intersection(entity.chunk_ids)
+        if entity.canonical not in exclude_canonicals and anchors.intersection(entity.chunk_ids)
     ]
-    pool.sort(key=lambda e: (-e.mention_count, e.canonical))
-    return pool[:limit]
+    pool.sort(key=lambda e: (-e.mention_count, e.canonical, e.id))
+    chosen: list[EntityRef] = []
+    seen: set[str] = set()
+    for entity in pool:
+        if entity.canonical in seen:
+            continue
+        seen.add(entity.canonical)
+        chosen.append(entity)
+        if len(chosen) >= limit:
+            break
+    return chosen
 
 
 async def _load_edges_touching(
