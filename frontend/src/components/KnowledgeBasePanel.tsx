@@ -166,10 +166,25 @@ export function KnowledgeBasePanel({
                         <span className="block truncate text-xs font-medium text-[var(--mc-ink)]">
                           {doc.filename}
                         </span>
-                        <span className="block font-mono text-[10px] text-[var(--mc-ink-muted)]">
-                          {doc.chunk_count} {doc.chunk_count === 1 ? "bloc" : "blocs"} ·{" "}
-                          {formatEmbeddingStatus(doc.embedding_status)}
-                        </span>
+                        {doc.embedding_status === "indexing" ? (
+                          <span className="flex flex-wrap items-center gap-1 font-mono text-[10px] text-[var(--mc-ink-muted)]">
+                            <span>
+                              {doc.chunk_count} {doc.chunk_count === 1 ? "bloc" : "blocs"} ·
+                            </span>
+                            <span
+                              title="BM25 et GraphRAG sont déjà prêts à être interrogés pendant que les vecteurs denses terminent leur indexation en arrière-plan."
+                              className="inline-flex items-center gap-1 rounded-[2px] bg-[var(--mc-surface-strong)] px-1 py-0.2 text-[var(--mc-ink)]"
+                            >
+                              <span className="mc-pulse-dot h-1.5 w-1.5" aria-hidden="true" />
+                              <span>{formatEmbeddingStatus(doc.embedding_status)}</span>
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="block font-mono text-[10px] text-[var(--mc-ink-muted)]">
+                            {doc.chunk_count} {doc.chunk_count === 1 ? "bloc" : "blocs"} ·{" "}
+                            {formatEmbeddingStatus(doc.embedding_status)}
+                          </span>
+                        )}
                       </span>
                     </button>
                     <button

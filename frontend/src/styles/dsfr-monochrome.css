@@ -328,6 +328,12 @@
   display: none;
 }
 
+@media (min-width: 768px) {
+  .mc-sidebar-resizable {
+    width: var(--mc-sidebar-width, 288px);
+  }
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;

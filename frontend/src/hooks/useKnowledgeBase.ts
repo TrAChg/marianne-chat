@@ -45,6 +45,9 @@ export interface UseKnowledgeBaseOptions {
   isBackendReady?: boolean;
 }
 
+const INDEXING_POLL_INTERVAL_MS = 4000;
+const INDEXING_POLL_MAX_ATTEMPTS = 25;
+
 export function useKnowledgeBase({
   isWakingBackend = false,
   isBackendReady = true,
@@ -113,6 +116,64 @@ export function useKnowledgeBase({
     void refreshDocuments(controller.signal);
     return () => controller.abort();
   }, [isBackendReady, isWakingBackend, refreshDocuments]);
+
+  const indexingDocKey = documents
+    .filter((doc) => doc.embedding_status === "indexing")
+    .map((doc) => doc.id)
+    .sort()
+    .join("\0");
+
+  useEffect(() => {
+    if (!isBackendReady || isWakingBackend || !indexingDocKey) return;
+    let pollCount = 0;
+    let consecutiveErrors = 0;
+    let activeController: AbortController | null = null;
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const scheduleNext = () => {
+      if (cancelled || pollCount >= INDEXING_POLL_MAX_ATTEMPTS || consecutiveErrors >= 3) {
+        return;
+      }
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        if (cancelled) return;
+        pollCount += 1;
+        const controller = new AbortController();
+        activeController = controller;
+        const seq = loadSeqRef.current;
+
+        void fetchKnowledgeDocuments(controller.signal)
+          .then((list) => {
+            if (cancelled) return;
+            consecutiveErrors = 0;
+            if (loadSeqRef.current === seq) {
+              setDocuments(list);
+            }
+          })
+          .catch((err) => {
+            if (cancelled || (err instanceof DOMException && err.name === "AbortError")) return;
+            consecutiveErrors += 1;
+          })
+          .finally(() => {
+            if (activeController === controller) {
+              activeController = null;
+            }
+            scheduleNext();
+          });
+      }, INDEXING_POLL_INTERVAL_MS);
+    };
+
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+      activeController?.abort();
+    };
+  }, [isBackendReady, isWakingBackend, indexingDocKey]);
 
   const uploadDocument = useCallback(
     async (file: File): Promise<KnowledgeDocument | null> => {
