@@ -20,7 +20,7 @@ Marianne Chat follows a strict editorial monochrome discipline inspired by the F
 
 ## Architecture Overview
 
-See [docs/architecture.md](docs/architecture.md) for the full system architecture diagram, Hybrid RAG pipeline, security model (zero-auth session isolation, trusted-proxy IP rate limiting, security headers), and free-tier deployment checklist.
+See [docs/architecture.md](docs/architecture.md) for the full system architecture diagram, Hybrid RAG & GraphRAG pipeline, security model (zero-auth session isolation, trusted-proxy IP rate limiting, security headers), and free-tier deployment checklist.
 
 ```
 marianne-chat/
@@ -30,11 +30,11 @@ marianne-chat/
 │   ├── app/
 │   │   ├── api/routes/          # REST + SSE endpoints (meta, conversations, files, knowledge, chat)
 │   │   ├── core/                # Config, personas, sliding-window IP rate limiter, visitor session
-│   │   ├── db/                  # Async SQLite engine, startup migrations & ORM models (conversations, messages, attachments, document_chunks + FTS5)
+│   │   ├── db/                  # Async SQLite engine, startup migrations & ORM models (conversations, messages, attachments, document_chunks + FTS5, graph_entities, graph_edges)
 │   │   ├── schemas/             # Pydantic request/response contracts
-│   │   ├── services/            # Google GenAI streaming fallback client, SSE chat stream orchestration, file validator/extractor & Hybrid RAG services
+│   │   ├── services/            # Google GenAI streaming fallback client, SSE chat stream orchestration, file validator/extractor & Hybrid RAG / GraphRAG services
 │   │   └── main.py              # FastAPI application factory, security headers middleware & lifespan
-│   ├── scripts/                 # Reproducible Hybrid RAG vs raw full-PDF benchmark (benchmark_rag_vs_llm.py)
+│   ├── scripts/                 # Reproducible benchmarks (benchmark_rag_vs_llm.py, benchmark_rag_vs_graphrag.py)
 │   ├── tests/                   # Offline pytest + httpx suite with mocked Gemini streaming & embedding clients
 │   ├── Dockerfile               # Deterministic uv-backed non-root container with healthcheck
 │   ├── pyproject.toml
@@ -64,7 +64,7 @@ marianne-chat/
 - **1-Click Conversation Export & Monochrome Print/PDF**: Export conversations as Markdown (`.md`) files including metadata, attachments, and model/TTFT telemetry, or print/save clean multi-page monochrome PDFs (`@media print` forces light monochrome palette and hides interactive chrome).
 - **Graceful Free-Tier Cold-Start Recovery**: Displays an unobtrusive server wake-up indicator (`Réveil du serveur…`) with automatic `/api/health` retries (and manual retry fallback) instead of raw connection errors during free-tier backend spin-up.
 - **Multimodal & Document Q&A with Monochrome Preview**: Drag-and-drop or click upload for images (`PNG`, `JPEG`, `WEBP`) and documents (`PDF`, `TXT`, `MD`) with magic-byte validation, size caps, per-session inline previewing (image thumbnails, fullscreen monochrome lightbox, PDF/text viewer with download/open-in-new-tab and extracted-text fallback if ephemeral disk storage expires), native multimodal byte streaming for Gemini models, and automatic `pypdf` text extraction fallback when switching to text-only Gemma models.
-- **Hybrid RAG & Session Knowledge Base**: Collapsible **Base documentaire** sidebar panel for managing session-scoped `PDF`/`TXT`/`MD` documents (upload, delete, inline preview, chunk count & `Hybride`/`Hybride (partiel)`/`BM25`/`Non indexé` index badges) plus a 1-click **Charger un document de démo** loader so visitors can test RAG immediately. Combines SQLite FTS5 BM25 and `gemini-embedding-001` vectors via Reciprocal Rank Fusion (preserving partial vectors or falling back to BM25 on quota/API errors), a monochrome top-bar **RAG · Actif / Inactif** toggle persisted in `localStorage` (`marianne_use_rag`), and clickable monochrome `[1]` `[2]` source citation chips below assistant replies that reveal retrieved excerpts and open the full document in the preview modal (also included in `.md` exports; see [docs/architecture.md](docs/architecture.md)).
+- **Hybrid RAG, Lightweight SQLite GraphRAG & Session Knowledge Base**: Collapsible **Base documentaire** sidebar panel for managing session-scoped `PDF`/`TXT`/`MD` documents (upload, delete, inline preview, chunk count & `Hybride`/`Hybride (partiel)`/`BM25`/`Non indexé` index badges) plus a 1-click **Charger un document de démo** loader so visitors can test retrieval immediately. Includes a monochrome top-bar 3-mode selector (**Sans RAG** / **RAG** / **GraphRAG**) persisted in `localStorage` (`marianne_retrieval_mode`, mirrored to `marianne_use_rag`): **RAG** combines SQLite FTS5 BM25 and `gemini-embedding-001` vectors via Reciprocal Rank Fusion, while **GraphRAG** adds 1–2 hop traversal over an extracted SQLite entity-relation graph to uncover cross-chapter relationships and bridge chunks. Below assistant replies, clickable monochrome `[1]` `[2]` source citation chips (with `Pont graphe` badges for graph-discovered chunks and `.md` export support) reveal retrieved excerpts and open the full document in the preview modal, paired with a collapsible monochrome **Relations du graphe** path viewer (see [docs/architecture.md](docs/architecture.md)).
 - **Personas & Custom System Prompts**: Four built-in French/English personas (*Assistant Général*, *Ingénieur IA & Code*, *Rédaction Académique & Administrative*, *Analyse de Documents*) plus a per-conversation custom system prompt drawer.
 - **Zero-Account Multi-Visitor Separation**: Each browser generates a persistent anonymous UUID (`localStorage`, sent via `X-Client-ID` and mirrored to an `HttpOnly; SameSite=Lax` cookie); when neither `X-Client-ID` nor an existing session cookie is present (such as raw API clients), the backend generates a random UUID and persists it via an `HttpOnly; SameSite=Lax` cookie. Two visitors on the same office Wi-Fi never see each other's conversations, files, or knowledge base documents, while a sliding-window IP rate limiter (with opt-in `TRUST_PROXY_HEADERS` / `TRUSTED_PROXY_HOPS` support for reverse proxies) protects free-tier quotas (`HTTP 429` + `Retry-After`).
 
