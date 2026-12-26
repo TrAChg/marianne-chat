@@ -39,6 +39,14 @@ function persistSidebarWidth(width: number): void {
   }
 }
 
+function resolveKeyboardResizeWidth(key: string, currentWidth: number): number | null {
+  if (key === "ArrowRight") return currentWidth + SIDEBAR_KEYBOARD_STEP;
+  if (key === "ArrowLeft") return currentWidth - SIDEBAR_KEYBOARD_STEP;
+  if (key === "Home") return SIDEBAR_MIN_WIDTH;
+  if (key === "End") return SIDEBAR_MAX_WIDTH;
+  return null;
+}
+
 export interface SidebarResizeState {
   width: number;
   isResizing: boolean;
@@ -112,19 +120,10 @@ export function useSidebarWidth(): SidebarResizeState {
 
   const handleResizeKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (event.key === "ArrowRight") {
-        event.preventDefault();
-        updateWidth(widthRef.current + SIDEBAR_KEYBOARD_STEP);
-      } else if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        updateWidth(widthRef.current - SIDEBAR_KEYBOARD_STEP);
-      } else if (event.key === "Home") {
-        event.preventDefault();
-        updateWidth(SIDEBAR_MIN_WIDTH);
-      } else if (event.key === "End") {
-        event.preventDefault();
-        updateWidth(SIDEBAR_MAX_WIDTH);
-      }
+      const nextWidth = resolveKeyboardResizeWidth(event.key, widthRef.current);
+      if (nextWidth === null) return;
+      event.preventDefault();
+      updateWidth(nextWidth);
     },
     [updateWidth]
   );

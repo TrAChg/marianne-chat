@@ -143,9 +143,11 @@ describe("GraphVisualization", () => {
     if (!match) return;
     const startX = Number(match[1]);
     const endX = Number(match[3]);
-    expect(startX).toBeGreaterThan(source.x + source.rx);
-    expect(endX).toBeLessThan(target.x - target.rx);
-    expect(startX).toBeLessThan(endX);
+    const dir = Math.sign(target.x - source.x);
+    expect(dir).not.toBe(0);
+    expect((startX - source.x) * dir).toBeGreaterThan(source.rx);
+    expect((target.x - endX) * dir).toBeGreaterThan(target.rx);
+    expect((endX - startX) * dir).toBeGreaterThan(0);
   });
 
   it("previews focused edges and nodes in GraphInspector on keyboard focus and clears on blur", () => {
