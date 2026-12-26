@@ -10,7 +10,17 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Theme } from "../lib/theme";
-import type { FallbackNotice, ModelsCatalog, Persona } from "../types/chat";
+import type { FallbackNotice, ModelsCatalog, Persona, RetrievalMode } from "../types/chat";
+
+const RETRIEVAL_MODES: ReadonlyArray<{ value: RetrievalMode; label: string; title: string }> = [
+  { value: "off", label: "Sans RAG", title: "Recherche documentaire désactivée" },
+  { value: "rag", label: "RAG", title: "Recherche documentaire hybride (BM25 + vecteurs)" },
+  {
+    value: "graphrag",
+    label: "GraphRAG",
+    title: "Recherche hybride enrichie par graphe de connaissances (1-2 sauts)",
+  },
+];
 
 interface TopBarProps {
   isSidebarOpen: boolean;
@@ -31,9 +41,9 @@ interface TopBarProps {
   onPrint?: () => void;
   theme?: Theme;
   onToggleTheme?: () => void;
-  useRag?: boolean;
+  retrievalMode?: RetrievalMode;
   knowledgeDocCount?: number;
-  onToggleRag?: () => void;
+  onSelectRetrievalMode?: (mode: RetrievalMode) => void;
 }
 
 export function TopBar({
@@ -55,9 +65,9 @@ export function TopBar({
   onPrint,
   theme = "light",
   onToggleTheme,
-  useRag = true,
+  retrievalMode = "rag",
   knowledgeDocCount = 0,
-  onToggleRag,
+  onSelectRetrievalMode,
 }: TopBarProps) {
   const [uncontrolledPromptOpen, setUncontrolledPromptOpen] = useState(false);
   const [promptDraft, setPromptDraft] = useState(customSystemPrompt);
@@ -174,28 +184,42 @@ export function TopBar({
             <span>Prompt système</span>
           </button>
 
-          {onToggleRag && (
-            <button
-              type="button"
-              onClick={onToggleRag}
-              aria-pressed={useRag}
-              title={
-                useRag
-                  ? "Recherche documentaire (RAG Hybride) activée pour les requêtes"
-                  : "Recherche documentaire (RAG) désactivée"
-              }
-              className={`inline-flex h-8 items-center gap-1.5 rounded-[2px] px-2.5 text-xs font-medium transition-colors cursor-pointer ${
-                useRag
-                  ? "bg-[var(--mc-action-bg)] text-[var(--mc-action-ink)] hover:bg-[var(--mc-action-hover)]"
-                  : "bg-[var(--mc-surface)] text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-strong)] hover:text-[var(--mc-ink)]"
-              }`}
+          {onSelectRetrievalMode && (
+            <div
+              role="radiogroup"
+              aria-label="Mode de recherche documentaire"
+              className="inline-flex h-8 items-center rounded-[2px] bg-[var(--mc-surface)] p-0.5"
             >
-              <BookOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{useRag ? "RAG · Actif" : "RAG · Inactif"}</span>
+              <BookOpen
+                className="ml-2 mr-1.5 h-3.5 w-3.5 shrink-0 text-[var(--mc-ink-muted)]"
+                aria-hidden="true"
+              />
+              {RETRIEVAL_MODES.map((item) => {
+                const isSelected = retrievalMode === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    title={item.title}
+                    onClick={() => onSelectRetrievalMode(item.value)}
+                    className={`inline-flex h-7 items-center rounded-[2px] px-2 text-xs font-medium transition-colors cursor-pointer ${
+                      isSelected
+                        ? "bg-[var(--mc-action-bg)] text-[var(--mc-action-ink)]"
+                        : "text-[var(--mc-ink-muted)] hover:bg-[var(--mc-surface-strong)] hover:text-[var(--mc-ink)]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
               {knowledgeDocCount > 0 && (
-                <span className="font-mono text-[10px] opacity-80">({knowledgeDocCount})</span>
+                <span className="px-1.5 font-mono text-[10px] text-[var(--mc-ink-muted)]">
+                  ({knowledgeDocCount})
+                </span>
               )}
-            </button>
+            </div>
           )}
         </div>
 

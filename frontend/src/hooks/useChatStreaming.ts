@@ -4,7 +4,7 @@ import {
   regenerateConversationMessage,
   streamConversationMessage,
 } from "../lib/api";
-import type { AttachmentItem, ChatMessage, FallbackNotice } from "../types/chat";
+import type { AttachmentItem, ChatMessage, FallbackNotice, RetrievalMode } from "../types/chat";
 import { formatApiError, runManagedStream, type ManagedStreamConfig } from "./streamHelpers";
 import type { SessionStateRefs, SessionStateSetters } from "./useConversationActions";
 
@@ -30,10 +30,20 @@ interface SendMessageOptions {
   replaceMessageId?: string;
   attachmentsOverride?: AttachmentItem[];
   useRag?: boolean;
+  retrievalMode?: RetrievalMode;
 }
 
 interface RegenerateReplyOptions {
   useRag?: boolean;
+  retrievalMode?: RetrievalMode;
+}
+
+function resolvePayloadRetrievalMode(
+  retrievalMode?: RetrievalMode,
+  useRag?: boolean
+): RetrievalMode {
+  if (retrievalMode !== undefined) return retrievalMode;
+  return useRag === false ? "off" : "rag";
 }
 
 function acquireStreamSlot(params: UseChatStreamingParams) {
@@ -191,8 +201,9 @@ async function performSendMessage(
           params.setters.setPendingAttachments((prev) => [...usedAttachments, ...prev]);
         }
       },
-      execute: (handlers) =>
-        streamConversationMessage(
+      execute: (handlers) => {
+        const mode = resolvePayloadRetrievalMode(options?.retrievalMode, options?.useRag);
+        return streamConversationMessage(
           conversationId,
           {
             content,
@@ -201,11 +212,13 @@ async function performSendMessage(
             persona_id: params.selectedPersonaId,
             system_prompt: params.customSystemPrompt.trim() || null,
             replace_message_id: options?.replaceMessageId ?? null,
-            use_rag: options?.useRag ?? true,
+            use_rag: mode !== "off",
+            retrieval_mode: mode,
           },
           handlers,
           controller.signal
-        ),
+        );
+      },
     };
     await runManagedStream(config);
   } finally {
@@ -258,19 +271,22 @@ async function performRegenerateReply(
       prematureEofMessage: "Le flux de régénération s'est terminé prématurément.",
       networkErrorMessage: "Erreur pendant la régénération.",
       isCurrentStream,
-      execute: (handlers) =>
-        regenerateConversationMessage(
+      execute: (handlers) => {
+        const mode = resolvePayloadRetrievalMode(options?.retrievalMode, options?.useRag);
+        return regenerateConversationMessage(
           conversationId,
           assistantMessageId,
           {
             model_id: params.selectedModelId,
             persona_id: params.selectedPersonaId,
             system_prompt: params.customSystemPrompt.trim() || null,
-            use_rag: options?.useRag ?? true,
+            use_rag: mode !== "off",
+            retrieval_mode: mode,
           },
           handlers,
           controller.signal
-        ),
+        );
+      },
     });
   } finally {
     releaseStreamSlot(params, controller);

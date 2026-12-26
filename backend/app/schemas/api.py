@@ -1,6 +1,9 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
+
+RetrievalMode = Literal["off", "rag", "graphrag"]
 
 
 class HealthResponse(BaseModel):
@@ -69,6 +72,19 @@ class RetrievedSourceResponse(BaseModel):
     retrieval_mode: str
 
 
+class GraphPathResponse(BaseModel):
+    source_entity: str
+    relation: str
+    target_entity: str
+    hop: int
+    weight: float
+    attachment_id: str
+    filename: str
+    evidence_chunk_id: str
+    evidence_page: int | None = None
+    evidence_excerpt: str
+
+
 class AttachmentTextResponse(BaseModel):
     id: str
     filename: str
@@ -87,6 +103,7 @@ class MessageResponse(BaseModel):
     created_at: datetime
     attachments: list[AttachmentResponse] = Field(default_factory=list)
     sources: list[RetrievedSourceResponse] = Field(default_factory=list)
+    graph_paths: list[GraphPathResponse] = Field(default_factory=list)
 
 
 class ConversationCreateRequest(BaseModel):
@@ -125,6 +142,7 @@ class SendMessageStreamRequest(BaseModel):
     system_prompt: str | None = Field(default=None, max_length=8000)
     replace_message_id: str | None = Field(default=None, max_length=36)
     use_rag: bool = True
+    retrieval_mode: RetrievalMode | None = None
 
 
 class RegenerateMessageRequest(BaseModel):
@@ -132,3 +150,4 @@ class RegenerateMessageRequest(BaseModel):
     persona_id: str | None = Field(default=None, max_length=64)
     system_prompt: str | None = Field(default=None, max_length=8000)
     use_rag: bool = True
+    retrieval_mode: RetrievalMode | None = None

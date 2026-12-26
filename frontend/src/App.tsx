@@ -12,7 +12,7 @@ import { useKnowledgeBase } from "./hooks/useKnowledgeBase";
 import { useTheme } from "./hooks/useTheme";
 import { downloadConversationMarkdown } from "./lib/exportConversation";
 import { knowledgeDocumentToAttachment, sourceToAttachment } from "./lib/knowledge";
-import type { AttachmentItem, RetrievedSource } from "./types/chat";
+import type { AttachmentItem, RetrievalMode, RetrievedSource } from "./types/chat";
 
 interface KeyboardShortcutOptions {
   isSidebarOpen: boolean;
@@ -229,7 +229,7 @@ function buildKnowledgeBaseProps(
 
 interface ChatCanvasProps {
   session: ReturnType<typeof useChatSession>;
-  useRag: boolean;
+  retrievalMode: RetrievalMode;
   conversationTitle: string;
   activePersonaName?: string;
   hasExportableMessages: boolean;
@@ -239,7 +239,7 @@ interface ChatCanvasProps {
 
 function ChatCanvas({
   session,
-  useRag,
+  retrievalMode,
   conversationTitle,
   activePersonaName,
   hasExportableMessages,
@@ -260,7 +260,7 @@ function ChatCanvas({
         <WelcomeScreen
           disabled={session.isWakingBackend}
           onSelectPrompt={(prompt) => {
-            void session.sendMessage(prompt, { useRag });
+            void session.sendMessage(prompt, { retrievalMode });
           }}
         />
       ) : (
@@ -271,11 +271,11 @@ function ChatCanvas({
             void session.sendMessage(newContent, {
               replaceMessageId: messageId,
               attachmentsOverride: attachments,
-              useRag,
+              retrievalMode,
             });
           }}
           onRegenerateAssistant={(messageId) => {
-            void session.regenerateReply(messageId, { useRag });
+            void session.regenerateReply(messageId, { retrievalMode });
           }}
           onPreviewAttachment={onPreviewAttachment}
           onOpenSource={onOpenSource}
@@ -399,9 +399,9 @@ export function App() {
           onPrint={() => window.print()}
           theme={theme}
           onToggleTheme={toggleTheme}
-          useRag={knowledge.useRag}
+          retrievalMode={knowledge.retrievalMode}
           knowledgeDocCount={knowledge.documents.length}
-          onToggleRag={() => knowledge.setUseRag(!knowledge.useRag)}
+          onSelectRetrievalMode={knowledge.setRetrievalMode}
         />
 
         <StatusBanners
@@ -416,7 +416,7 @@ export function App() {
 
         <ChatCanvas
           session={session}
-          useRag={knowledge.useRag}
+          retrievalMode={knowledge.retrievalMode}
           conversationTitle={conversationTitle}
           activePersonaName={activePersona?.name}
           hasExportableMessages={hasExportableMessages}
@@ -430,7 +430,7 @@ export function App() {
           isStreaming={session.isStreaming}
           isBackendWaking={session.isWakingBackend}
           onSend={(content) => {
-            void session.sendMessage(content, { useRag: knowledge.useRag });
+            void session.sendMessage(content, { retrievalMode: knowledge.retrievalMode });
           }}
           onStop={session.stopStreaming}
           onUploadFiles={(files) => {

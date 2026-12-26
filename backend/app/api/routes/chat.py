@@ -25,7 +25,7 @@ from app.core.personas import resolve_system_prompt
 from app.core.session import resolve_client_id
 from app.db.database import DatabaseManager
 from app.db.models import Attachment, Conversation, Message, utc_now
-from app.schemas.api import RegenerateMessageRequest, SendMessageStreamRequest
+from app.schemas.api import RegenerateMessageRequest, RetrievalMode, SendMessageStreamRequest
 from app.services.chat_stream import (
     SSE_HEADERS,
     AssistantStreamContext,
@@ -33,6 +33,7 @@ from app.services.chat_stream import (
     stream_assistant_response,
 )
 from app.services.file_processor import FileProcessor
+from app.services.graph_store import GraphPath, retrieve_graph_rag
 from app.services.llm_client import LLMService
 from app.services.rag_embeddings import EmbeddingService
 from app.services.rag_store import (
@@ -162,30 +163,50 @@ class _RagPromptRequest:
     conversation_id: str
     query: str
     base_system_prompt: str
-    use_rag: bool
+    retrieval_mode: RetrievalMode
     top_k: int
+
+
+def _resolve_retrieval_mode(
+    retrieval_mode: RetrievalMode | None,
+    use_rag: bool,
+) -> RetrievalMode:
+    if retrieval_mode is not None:
+        return retrieval_mode
+    return "rag" if use_rag else "off"
 
 
 async def _prepare_rag_context(
     db: AsyncSession,
     embedding_service: EmbeddingService,
     req: _RagPromptRequest,
-) -> tuple[str, list[RetrievedSource]]:
-    if not req.use_rag:
-        return req.base_system_prompt, []
-    sources = await retrieve_hybrid(
-        db,
-        embedding_service,
-        client_id=req.client_id,
-        conversation_id=req.conversation_id,
-        query=req.query,
-        top_k=req.top_k,
-    )
-    if not sources:
-        return req.base_system_prompt, []
-    rag_block = format_rag_context(sources)
+) -> tuple[str, list[RetrievedSource], list[GraphPath]]:
+    if req.retrieval_mode == "off":
+        return req.base_system_prompt, [], []
+    if req.retrieval_mode == "graphrag":
+        sources, graph_paths = await retrieve_graph_rag(
+            db,
+            embedding_service,
+            client_id=req.client_id,
+            conversation_id=req.conversation_id,
+            query=req.query,
+            top_k=req.top_k,
+        )
+    else:
+        sources = await retrieve_hybrid(
+            db,
+            embedding_service,
+            client_id=req.client_id,
+            conversation_id=req.conversation_id,
+            query=req.query,
+            top_k=req.top_k,
+        )
+        graph_paths = []
+    if not sources and not graph_paths:
+        return req.base_system_prompt, [], []
+    rag_block = format_rag_context(sources, graph_paths)
     combined = f"{req.base_system_prompt}\n\n{rag_block}" if req.base_system_prompt else rag_block
-    return combined, sources
+    return combined, sources, graph_paths
 
 
 @router.post(
@@ -249,7 +270,7 @@ async def stream_message(
     base_system_prompt = resolve_system_prompt(
         refreshed_conv.persona_id, refreshed_conv.system_prompt
     )
-    effective_system_prompt, sources = await _prepare_rag_context(
+    effective_system_prompt, sources, graph_paths = await _prepare_rag_context(
         db,
         embedding_service,
         _RagPromptRequest(
@@ -257,7 +278,7 @@ async def stream_message(
             conversation_id=conversation_id,
             query=content,
             base_system_prompt=base_system_prompt,
-            use_rag=payload.use_rag,
+            retrieval_mode=_resolve_retrieval_mode(payload.retrieval_mode, payload.use_rag),
             top_k=settings.RAG_TOP_K,
         ),
     )
@@ -283,6 +304,7 @@ async def stream_message(
                 should_auto_title=should_auto_title,
                 first_user_prompt=content,
                 sources=sources,
+                graph_paths=graph_paths,
             )
         ),
         media_type="text/event-stream",
@@ -348,8 +370,11 @@ async def regenerate_message(
     base_system_prompt = resolve_system_prompt(
         refreshed_conv.persona_id, refreshed_conv.system_prompt
     )
-    use_rag = payload.use_rag if payload is not None else True
-    effective_system_prompt, sources = await _prepare_rag_context(
+    retrieval_mode = _resolve_retrieval_mode(
+        payload.retrieval_mode if payload is not None else None,
+        payload.use_rag if payload is not None else True,
+    )
+    effective_system_prompt, sources, graph_paths = await _prepare_rag_context(
         db,
         embedding_service,
         _RagPromptRequest(
@@ -357,7 +382,7 @@ async def regenerate_message(
             conversation_id=conversation_id,
             query=preceding_user.content,
             base_system_prompt=base_system_prompt,
-            use_rag=use_rag,
+            retrieval_mode=retrieval_mode,
             top_k=settings.RAG_TOP_K,
         ),
     )
@@ -380,6 +405,7 @@ async def regenerate_message(
                 should_auto_title=False,
                 first_user_prompt=preceding_user.content,
                 sources=sources,
+                graph_paths=graph_paths,
             )
         ),
         media_type="text/event-stream",

@@ -6,23 +6,28 @@ import {
   loadDemoKnowledgeDocument,
   uploadKnowledgeDocument,
 } from "../lib/api";
-import { RAG_STORAGE_KEY } from "../lib/knowledge";
-import type { KnowledgeDocument } from "../types/chat";
+import { RAG_STORAGE_KEY, RETRIEVAL_MODE_STORAGE_KEY } from "../lib/knowledge";
+import type { KnowledgeDocument, RetrievalMode } from "../types/chat";
 import { formatApiError } from "./streamHelpers";
 
-function readInitialUseRag(): boolean {
-  if (typeof window === "undefined") return true;
+function readInitialRetrievalMode(): RetrievalMode {
+  if (typeof window === "undefined") return "rag";
   try {
-    return window.localStorage.getItem(RAG_STORAGE_KEY) !== "false";
+    const storedMode = window.localStorage.getItem(RETRIEVAL_MODE_STORAGE_KEY);
+    if (storedMode === "off" || storedMode === "rag" || storedMode === "graphrag") {
+      return storedMode;
+    }
+    return window.localStorage.getItem(RAG_STORAGE_KEY) === "false" ? "off" : "rag";
   } catch {
-    return true;
+    return "rag";
   }
 }
 
-function persistUseRag(enabled: boolean): void {
+function persistRetrievalMode(mode: RetrievalMode): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(RAG_STORAGE_KEY, enabled ? "true" : "false");
+    window.localStorage.setItem(RETRIEVAL_MODE_STORAGE_KEY, mode);
+    window.localStorage.setItem(RAG_STORAGE_KEY, mode === "off" ? "false" : "true");
   } catch {
     return;
   }
@@ -50,7 +55,9 @@ export function useKnowledgeBase({
   const [isLoadingDemo, setIsLoadingDemo] = useState(false);
   const [deletingIds, setDeletingIds] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [useRag, setUseRagState] = useState<boolean>(() => readInitialUseRag());
+  const [retrievalMode, setRetrievalModeState] = useState<RetrievalMode>(() =>
+    readInitialRetrievalMode()
+  );
 
   const loadSeqRef = useRef(0);
   const isWakingRef = useRef(isWakingBackend);
@@ -64,10 +71,17 @@ export function useKnowledgeBase({
     setIsLoading(false);
   }, []);
 
-  const setUseRag = useCallback((next: boolean) => {
-    setUseRagState(next);
-    persistUseRag(next);
+  const setRetrievalMode = useCallback((next: RetrievalMode) => {
+    setRetrievalModeState(next);
+    persistRetrievalMode(next);
   }, []);
+
+  const setUseRag = useCallback(
+    (next: boolean) => {
+      setRetrievalMode(next ? "rag" : "off");
+    },
+    [setRetrievalMode]
+  );
 
   const refreshDocuments = useCallback(async (signal?: AbortSignal) => {
     const seq = ++loadSeqRef.current;
@@ -170,7 +184,9 @@ export function useKnowledgeBase({
     isLoadingDemo,
     deletingIds,
     error,
-    useRag,
+    retrievalMode,
+    setRetrievalMode,
+    useRag: retrievalMode !== "off",
     setUseRag,
     refreshDocuments,
     uploadDocument,

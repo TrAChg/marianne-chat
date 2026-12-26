@@ -5,6 +5,12 @@ from sqlalchemy import and_, bindparam, delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Attachment, DocumentChunk, new_uuid
+from app.services.graph_extractor import GraphChunk
+from app.services.graph_index import (
+    delete_graph_for_attachment,
+    index_attachment_graph,
+    link_graph_to_conversation,
+)
 from app.services.rag_chunker import DEFAULT_MAX_CHUNKS, chunk_document_text
 from app.services.rag_context import (
     RetrievedSource,
@@ -19,6 +25,7 @@ from app.services.rag_embeddings import (
     cosine_similarity_packed,
     unpack_embedding,
 )
+from app.services.toc_detection import is_toc_like_chunk
 
 RRF_K = 60
 MIN_DENSE_SIMILARITY = 0.25
@@ -26,45 +33,7 @@ TOC_SCORE_MULTIPLIER = 0.35
 _SQLITE_IN_BATCH_SIZE = 400
 _FUZZY_MIN_TRIGRAM_SCORE = 0.45
 _WORD_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
-_DOTTED_LEADER_RE = re.compile(r"\.{3,}|(?:\.\s+){2,}\.")
-_TOC_NUMBERED_LINE_RE = re.compile(
-    r"^\s*(?:(?:chapitre|chapter)\s+)?\d+(?:\.\d+)*\.?\s+\S.+\s+\d{1,4}\s*$",
-    flags=re.IGNORECASE,
-)
-_TOC_TRAILING_PAGE_RE = re.compile(r"(?:\s{2,}|\.{2,}|\t)\d{1,4}\s*$")
-_TOC_HEADER_RE = re.compile(
-    r"(?:^|\n)\s*(?:table\s+des\s+matieres|sommaire|table\s+of\s+contents|contents)\s*(?:\n|$)"
-)
-
 __all__ = ["RetrievedSource", "format_rag_context", "is_toc_like_chunk"]
-
-
-def is_toc_like_chunk(content: str) -> bool:
-    lines = [line.strip() for line in content.splitlines() if line.strip()]
-    if len(lines) < 3:
-        return False
-
-    dotted_lines = 0
-    toc_entry_lines = 0
-    for line in lines:
-        has_dots = bool(_DOTTED_LEADER_RE.search(line))
-        if has_dots:
-            dotted_lines += 1
-            toc_entry_lines += 1
-            continue
-        if len(line) <= 120 and (
-            _TOC_NUMBERED_LINE_RE.match(line) or _TOC_TRAILING_PAGE_RE.search(line)
-        ):
-            toc_entry_lines += 1
-
-    total = len(lines)
-    if dotted_lines >= 3 and (dotted_lines / total) >= 0.25:
-        return True
-    if toc_entry_lines >= 4 and (toc_entry_lines / total) >= 0.4:
-        return True
-
-    normalized_head = normalize_search_text("\n".join(lines[:6]))
-    return bool(_TOC_HEADER_RE.search(normalized_head)) and toc_entry_lines >= 3
 
 
 async def _delete_fts_rows(db: AsyncSession, chunk_ids: list[str]) -> None:
@@ -79,6 +48,7 @@ async def _delete_fts_rows(db: AsyncSession, chunk_ids: list[str]) -> None:
 
 
 async def delete_chunks_for_attachment(db: AsyncSession, attachment_id: str) -> None:
+    await delete_graph_for_attachment(db, attachment_id)
     stmt = select(DocumentChunk.id).where(DocumentChunk.attachment_id == attachment_id)
     chunk_ids = list((await db.execute(stmt)).scalars())
     if not chunk_ids:
@@ -141,6 +111,7 @@ async def index_attachment(
     await delete_chunks_for_attachment(db, attachment.id)
 
     fts_rows: list[dict[str, str]] = []
+    graph_chunks: list[GraphChunk] = []
     embedded_count = 0
     for idx, chunk in enumerate(chunks):
         chunk_id = new_uuid()
@@ -160,6 +131,7 @@ async def index_attachment(
                 embedding=vec,
             )
         )
+        graph_chunks.append(GraphChunk(chunk_id, chunk.page_number, chunk.content))
         fts_rows.append(
             {"chunk_id": chunk_id, "client_id": attachment.client_id, "content": chunk.content}
         )
@@ -179,6 +151,7 @@ async def index_attachment(
         ),
         fts_rows,
     )
+    await index_attachment_graph(db, attachment, graph_chunks)
     return len(chunks)
 
 
@@ -190,6 +163,7 @@ async def link_attachment_chunks_to_conversation(
 ) -> None:
     if not attachment_ids:
         return
+    await link_graph_to_conversation(db, client_id, conversation_id, attachment_ids)
     await db.execute(
         update(DocumentChunk)
         .where(

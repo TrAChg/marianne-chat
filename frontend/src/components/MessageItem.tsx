@@ -165,8 +165,13 @@ export function MessageItem({
         {message.isStreaming && <span className="mc-cursor" aria-label="Génération en cours" />}
       </div>
 
-      {message.sources && message.sources.length > 0 && (
-        <SourceCitations sources={message.sources} onOpenSource={onOpenSource} />
+      {((message.sources && message.sources.length > 0) ||
+        (message.graph_paths && message.graph_paths.length > 0)) && (
+        <SourceCitations
+          sources={message.sources ?? []}
+          graphPaths={message.graph_paths}
+          onOpenSource={onOpenSource}
+        />
       )}
 
       {(telemetryLabel || (!message.isStreaming && message.content)) && (

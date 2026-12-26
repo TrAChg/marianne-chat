@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   ConversationSummary,
   FallbackNotice,
+  GraphPathItem,
   RetrievedSource,
   StreamDonePayload,
   StreamMetaPayload,
@@ -51,9 +52,18 @@ function applyMetaToMessages(
 function applySourcesToMessages(
   prev: ChatMessage[],
   assistantId: string,
-  sources: RetrievedSource[]
+  sources: RetrievedSource[],
+  graphPaths?: GraphPathItem[]
 ): ChatMessage[] {
-  return prev.map((m) => (m.id === assistantId ? { ...m, sources } : m));
+  return prev.map((m) =>
+    m.id === assistantId
+      ? {
+          ...m,
+          sources,
+          ...(graphPaths && graphPaths.length > 0 ? { graph_paths: graphPaths } : {}),
+        }
+      : m
+  );
 }
 
 function applyTokenToMessages(
@@ -157,10 +167,10 @@ function buildStreamHandlers(
         applyMetaToMessages(prev, prevAssistantId, prevUserId, meta)
       );
     },
-    onSources: ({ sources }) => {
+    onSources: ({ sources, graph_paths }) => {
       if (!config.isCurrentStream()) return;
       config.setMessages((prev) =>
-        applySourcesToMessages(prev, state.currentAssistantId, sources)
+        applySourcesToMessages(prev, state.currentAssistantId, sources, graph_paths)
       );
     },
     onToken: ({ text }) => {
