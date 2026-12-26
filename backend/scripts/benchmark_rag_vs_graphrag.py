@@ -7,7 +7,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import pymupdf
 from sqlalchemy import func, select
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -17,20 +16,11 @@ if str(BACKEND_ROOT) not in sys.path:
 from app.core.config import Settings  # noqa: E402
 from app.db.database import DatabaseManager  # noqa: E402
 from app.db.models import Attachment, GraphEdge, GraphEntity, new_uuid  # noqa: E402
+from app.services.file_processor import _extract_pdf_text_and_outline  # noqa: E402
 from app.services.graph_store import GraphPath, retrieve_graph_rag  # noqa: E402
 from app.services.rag_context import RetrievedSource  # noqa: E402
 from app.services.rag_embeddings import EmbeddingService  # noqa: E402
 from app.services.rag_store import index_attachment, retrieve_hybrid  # noqa: E402
-
-
-def _extract_pdf_pages(pdf_path: Path) -> str:
-    pages: list[str] = []
-    with pymupdf.open(str(pdf_path)) as doc:
-        for idx, page in enumerate(doc, start=1):
-            text = (page.get_text("text") or "").strip()
-            if text:
-                pages.append(f"[Page {idx}]\n{text}")
-    return "\n\n".join(pages)
 
 
 def _page_span(pages: list[int]) -> int:
@@ -94,7 +84,8 @@ async def _run_single_query(
 
 
 async def run_benchmark(pdf_path: Path, queries: list[str], top_k: int) -> dict[str, Any]:
-    extracted = _extract_pdf_pages(pdf_path)
+    raw_bytes = pdf_path.read_bytes()
+    extracted, outline_json = _extract_pdf_text_and_outline(raw_bytes)
     if not extracted:
         raise ValueError(f"No extractable text found in {pdf_path}")
 
@@ -114,9 +105,10 @@ async def run_benchmark(pdf_path: Path, queries: list[str], top_k: int) -> dict[
                     client_id=client_id,
                     filename=pdf_path.name,
                     mime_type="application/pdf",
-                    size_bytes=pdf_path.stat().st_size,
+                    size_bytes=len(raw_bytes),
                     storage_path=str(pdf_path),
                     extracted_text=extracted,
+                    outline_json=outline_json,
                     is_knowledge_base=True,
                 )
                 db.add(att)

@@ -538,3 +538,124 @@ async def test_global_overview_includes_single_chunk_docs_and_respects_quota(
             assert 30 in book2_pages
     finally:
         await db_manager.dispose()
+
+
+@pytest.mark.asyncio
+async def test_text_outline_ignores_code_comments_in_pdfs_txt_and_fenced_blocks(
+    tmp_path: Path,
+) -> None:
+    processor = FileProcessor(str(tmp_path / "uploads"), 10 * 1024 * 1024)
+
+    md_content = "\n".join(
+        [
+            "# Real Title",
+            "```python",
+            "# Python comment should be ignored",
+            "## Nested comment should be ignored",
+            "Part 1: Fake Part Inside Code",
+            "```",
+            "~~~yaml",
+            "# YAML comment should be ignored",
+            "~~~",
+            "Inline ```code``` span stays open.",
+            "## Real Section",
+        ]
+    )
+    md_outline_json = _extract_text_outline(md_content, allow_markdown=True)
+    assert md_outline_json is not None
+    md_entries = json.loads(md_outline_json)
+    assert [e["title"] for e in md_entries] == ["Real Title", "Real Section"]
+
+    comment_flood = "\n".join(f"# comment line {i}" for i in range(260))
+    txt_body = f"{comment_flood}\nPart I: Real Part\nChapter 1: Real Chapter\n"
+    txt_upload = UploadFile(
+        file=io.BytesIO(txt_body.encode("utf-8")),
+        filename="script_notes.txt",
+        headers=Headers({"content-type": "text/plain"}),
+    )
+    txt_processed = await processor.process_upload(txt_upload, "client-txt", allow_images=False)
+    assert txt_processed.outline_json is not None
+    txt_entries = json.loads(txt_processed.outline_json)
+    assert [e["title"] for e in txt_entries] == ["Part I: Real Part", "Chapter 1: Real Chapter"]
+
+    saved_txt = await processor.save_text_document(
+        client_id="client-txt",
+        filename="plain.txt",
+        content=txt_body,
+        mime_type="text/plain",
+    )
+    assert saved_txt.outline_json is not None
+    assert [e["title"] for e in json.loads(saved_txt.outline_json)] == [
+        "Part I: Real Part",
+        "Chapter 1: Real Chapter",
+    ]
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text(
+        (72, 72),
+        "# python comment in pdf\n## shell comment in pdf\nPart I: Core\nChapter 1: Basics\n",
+        fontsize=11,
+    )
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    pdf_upload = UploadFile(
+        file=io.BytesIO(pdf_bytes),
+        filename="bookmarkless_code.pdf",
+        headers=Headers({"content-type": "application/pdf"}),
+    )
+    pdf_processed = await processor.process_upload(pdf_upload, "client-pdf", allow_images=False)
+    assert pdf_processed.outline_json is not None
+    assert [e["title"] for e in json.loads(pdf_processed.outline_json)] == [
+        "Part I: Core",
+        "Chapter 1: Basics",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_benchmark_scripts_persist_outline_json_and_build_macro_graph(
+    tmp_path: Path,
+) -> None:
+    from scripts.benchmark_rag_vs_graphrag import run_benchmark
+    from scripts.benchmark_rag_vs_llm import BenchmarkOptions, benchmark_pdf
+
+    book_pdf = tmp_path / "book.pdf"
+    book_pdf.write_bytes(_build_multibook_pdf_bytes())
+
+    global_query = "Tóm tắt quyển sách này dưới các mục chính ?"
+    graph_report = await run_benchmark(book_pdf, [global_query], top_k=6)
+    query_report = graph_report["queries"][0]
+    assert query_report["graph_paths_found"] >= 2
+    assert any(
+        "--[contains]-->" in path or "--[builds_on]-->" in path
+        for path in query_report["sample_paths"]
+    )
+
+    def _write_simple_pdf(dest: Path, *, with_toc: bool) -> None:
+        pdf = pymupdf.open()
+        for idx in range(1, 4):
+            p = pdf.new_page()
+            p.insert_text((72, 72), f"Page {idx} discussing distributed consensus.", fontsize=11)
+        if with_toc:
+            pdf.set_toc(
+                [
+                    [1, "Distributed Consensus Fundamentals Overview Section Alpha", 1],
+                    [2, "Leader Election And Log Replication Protocol Details Beta", 2],
+                    [2, "Safety Proofs And Cluster Membership Changes Gamma", 3],
+                ]
+            )
+        dest.write_bytes(pdf.tobytes())
+        pdf.close()
+
+    toc_pdf = tmp_path / "with_toc.pdf"
+    plain_pdf = tmp_path / "without_toc.pdf"
+    _write_simple_pdf(toc_pdf, with_toc=True)
+    _write_simple_pdf(plain_pdf, with_toc=False)
+
+    opts = BenchmarkOptions(top_k=6)
+    report_with_toc = await benchmark_pdf(toc_pdf, [global_query], opts)
+    report_without_toc = await benchmark_pdf(plain_pdf, [global_query], opts)
+    assert (
+        report_with_toc.queries[0].rag_context_chars
+        > report_without_toc.queries[0].rag_context_chars + 120
+    )

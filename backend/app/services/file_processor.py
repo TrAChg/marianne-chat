@@ -47,6 +47,7 @@ MAX_EXTRACTED_TEXT_CHARS = 5_000_000
 MAX_OUTLINE_ENTRIES = 250
 
 _PAGE_MARKER_RE = re.compile(r"^\[Page\s+(\d+)\]$")
+_CODE_FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 _MD_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
 _PART_HEADING_RE = re.compile(r"^(?:Part|PART|Partie)\s+(?:[IVXLCDM]+|\d+)\b(?:\s*[:.\-–—]\s*.*)?$")
 _CHAPTER_HEADING_RE = re.compile(
@@ -139,26 +140,66 @@ def _normalize_outline_entries(
     return json.dumps(entries, ensure_ascii=False)
 
 
-def _extract_text_outline(text: str | None) -> str | None:
+def _update_code_fence(
+    stripped: str,
+    fence: tuple[str, int] | None,
+) -> tuple[tuple[str, int] | None, bool]:
+    match = _CODE_FENCE_RE.match(stripped)
+    if fence is None:
+        if match:
+            marker, info = match.group(1), match.group(2)
+            if marker[0] != "`" or "`" not in info:
+                return (marker[0], len(marker)), True
+        return None, False
+    fence_char, fence_len = fence
+    if (
+        match
+        and match.group(1)[0] == fence_char
+        and len(match.group(1)) >= fence_len
+        and not match.group(2).strip()
+    ):
+        return None, True
+    return fence, True
+
+
+def _match_text_heading(stripped: str, *, allow_markdown: bool) -> tuple[int, str] | None:
+    if allow_markdown:
+        md_match = _MD_HEADING_RE.match(stripped)
+        if md_match:
+            return len(md_match.group(1)), md_match.group(2)
+    if len(stripped) <= 140:
+        if _PART_HEADING_RE.match(stripped):
+            return 1, stripped
+        if _CHAPTER_HEADING_RE.match(stripped):
+            return 2, stripped
+    return None
+
+
+def _extract_text_outline(
+    text: str | None,
+    *,
+    allow_markdown: bool = True,
+) -> str | None:
     if not text or not text.strip():
         return None
     raw_entries: list[tuple[int, str, int]] = []
     current_page = 1
+    fence: tuple[str, int] | None = None
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped:
             continue
+        if allow_markdown:
+            fence, skip_line = _update_code_fence(stripped, fence)
+            if skip_line:
+                continue
         page_match = _PAGE_MARKER_RE.match(stripped)
         if page_match:
             current_page = max(1, int(page_match.group(1)))
             continue
-        md_match = _MD_HEADING_RE.match(stripped)
-        if md_match:
-            raw_entries.append((len(md_match.group(1)), md_match.group(2), current_page))
-        elif len(stripped) <= 140 and _PART_HEADING_RE.match(stripped):
-            raw_entries.append((1, stripped, current_page))
-        elif len(stripped) <= 140 and _CHAPTER_HEADING_RE.match(stripped):
-            raw_entries.append((2, stripped, current_page))
+        heading = _match_text_heading(stripped, allow_markdown=allow_markdown)
+        if heading is not None:
+            raw_entries.append((heading[0], heading[1], current_page))
     return _normalize_outline_entries(raw_entries)
 
 
@@ -187,13 +228,10 @@ def _extract_pdf_text_and_outline(data: bytes) -> tuple[str | None, str | None]:
     toc_entries: list[tuple[int, str, int]] = [
         (int(item[0]), str(item[1]), int(item[2])) for item in toc_raw if len(item) >= 3
     ]
-    outline_json = _normalize_outline_entries(toc_entries) or _extract_text_outline(extracted_text)
+    outline_json = _normalize_outline_entries(toc_entries) or _extract_text_outline(
+        extracted_text, allow_markdown=False
+    )
     return extracted_text, outline_json
-
-
-def _validate_and_extract_pdf(data: bytes) -> str | None:
-    extracted_text, _ = _extract_pdf_text_and_outline(data)
-    return extracted_text
 
 
 def _validate_and_extract_text(data: bytes) -> str:
@@ -285,7 +323,11 @@ class FileProcessor:
             canonical_mime = target_mime
             ext = ".md" if target_mime == "text/markdown" else ".txt"
             extracted_text = await asyncio.to_thread(_validate_and_extract_text, data)
-            outline_json = await asyncio.to_thread(_extract_text_outline, extracted_text)
+            outline_json = await asyncio.to_thread(
+                _extract_text_outline,
+                extracted_text,
+                allow_markdown=canonical_mime == "text/markdown",
+            )
 
         return await self._store_bytes(
             client_id=client_id,
@@ -309,7 +351,11 @@ class FileProcessor:
         data = content.encode("utf-8")
         ext = ".md" if mime_type == "text/markdown" else ".txt"
         capped_text = content[:MAX_EXTRACTED_TEXT_CHARS]
-        outline_json = await asyncio.to_thread(_extract_text_outline, capped_text)
+        outline_json = await asyncio.to_thread(
+            _extract_text_outline,
+            capped_text,
+            allow_markdown=mime_type == "text/markdown",
+        )
         return await self._store_bytes(
             client_id=client_id,
             filename=safe_name,

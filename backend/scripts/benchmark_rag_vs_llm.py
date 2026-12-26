@@ -29,9 +29,15 @@ if str(BACKEND_ROOT) not in sys.path:
 from app.core.config import Settings  # noqa: E402
 from app.db.database import DatabaseManager  # noqa: E402
 from app.db.models import Attachment  # noqa: E402
-from app.services.file_processor import _validate_and_extract_pdf  # noqa: E402
+from app.services.file_processor import _extract_pdf_text_and_outline  # noqa: E402
+from app.services.query_intent import is_global_overview_query  # noqa: E402
 from app.services.rag_embeddings import EmbeddingService, estimate_token_count  # noqa: E402
-from app.services.rag_store import format_rag_context, index_attachment, retrieve_hybrid  # noqa: E402
+from app.services.rag_store import (  # noqa: E402
+    format_rag_context,
+    index_attachment,
+    load_scoped_document_outline,
+    retrieve_hybrid,
+)
 
 DEFAULT_QUERIES: tuple[str, ...] = (
     "what is Partition floue ?",
@@ -153,8 +159,13 @@ async def _benchmark_single_query(
         query=query,
         top_k=options.top_k,
     )
+    document_outline = (
+        await load_scoped_document_outline(session, "bench-client", "bench-conv")
+        if is_global_overview_query(query)
+        else ""
+    )
     retrieval_ms = round((time.perf_counter() - q_start) * 1000.0, 2)
-    rag_ctx = format_rag_context(sources)
+    rag_ctx = format_rag_context(sources, document_outline=document_outline)
     rag_chars = len(rag_ctx)
     rag_tokens = estimate_token_count(rag_ctx) if rag_ctx else 0
     reduction = round((1.0 - (rag_tokens / raw_tokens)) * 100.0, 2) if raw_tokens > 0 else 0.0
@@ -216,7 +227,8 @@ async def benchmark_pdf(
     size_mb = round(len(raw_bytes) / (1024 * 1024), 2)
     with pymupdf.open(str(pdf_path)) as doc:
         page_count = len(doc)
-    extracted = _validate_and_extract_pdf(raw_bytes) or ""
+    extracted_raw, outline_json = _extract_pdf_text_and_outline(raw_bytes)
+    extracted = extracted_raw or ""
     raw_chars = len(extracted)
     raw_tokens = estimate_token_count(extracted) if extracted else 0
 
@@ -241,6 +253,7 @@ async def benchmark_pdf(
                     size_bytes=len(raw_bytes),
                     storage_path=str(pdf_path),
                     extracted_text=extracted,
+                    outline_json=outline_json,
                     is_knowledge_base=True,
                 )
                 session.add(att)
