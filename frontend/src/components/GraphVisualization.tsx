@@ -1,4 +1,12 @@
-import { type KeyboardEvent, type MouseEvent, useId, useMemo, useState } from "react";
+import {
+  type Dispatch,
+  type KeyboardEvent,
+  type MouseEvent,
+  type SetStateAction,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 import {
   buildGraphLayout,
   computeEdgeGeometry,
@@ -53,15 +61,20 @@ function buildInteractiveGroupProps(params: {
   opacity: number;
   hoverTarget: NonNullable<GraphSelection>;
   onActivate: () => void;
-  onHover: (sel: GraphSelection) => void;
+  onHover: Dispatch<SetStateAction<GraphSelection>>;
 }) {
+  const clearHover = () =>
+    params.onHover((prev) =>
+      prev?.type === params.hoverTarget.type && prev.id === params.hoverTarget.id ? null : prev
+    );
+
   return {
     role: "button" as const,
     tabIndex: 0,
     "aria-label": params.ariaLabel,
     "aria-pressed": params.isSelected,
     opacity: params.opacity,
-    className: "cursor-pointer focus:outline-none",
+    className: "cursor-pointer",
     onClick: (e: MouseEvent<SVGGElement>) => {
       e.stopPropagation();
       params.onActivate();
@@ -73,7 +86,9 @@ function buildInteractiveGroupProps(params: {
       }
     },
     onMouseEnter: () => params.onHover(params.hoverTarget),
-    onMouseLeave: () => params.onHover(null),
+    onMouseLeave: clearHover,
+    onFocus: () => params.onHover(params.hoverTarget),
+    onBlur: clearHover,
   };
 }
 
@@ -94,7 +109,7 @@ function GraphEdgeItem({
   arrowMutedId: string;
   arrowStrongId: string;
   onToggle: (id: string) => void;
-  onHover: (sel: GraphSelection) => void;
+  onHover: Dispatch<SetStateAction<GraphSelection>>;
 }) {
   const geometry = computeEdgeGeometry(edge, nodeById);
   if (!geometry) return null;
@@ -156,7 +171,7 @@ function GraphNodeItem({
   active: GraphSelection;
   selection: GraphSelection;
   onToggle: (id: string) => void;
-  onHover: (sel: GraphSelection) => void;
+  onHover: Dispatch<SetStateAction<GraphSelection>>;
 }) {
   const highlighted = isNodeHighlighted(node, active, edges);
   const isSelected = selection?.type === "node" && selection.id === node.id;
@@ -224,10 +239,7 @@ export function GraphVisualization({ graphPaths }: GraphVisualizationProps) {
   );
 
   const active = selection ?? hovered;
-  const viewWidth = layout.width / zoom;
-  const viewHeight = layout.height / zoom;
-  const viewX = (layout.width - viewWidth) / 2;
-  const viewY = (layout.height - viewHeight) / 2;
+  const zoomPercent = Math.round(zoom * 100);
   const arrowMutedId = `${markerPrefix}-arrow-muted`;
   const arrowStrongId = `${markerPrefix}-arrow-strong`;
 
@@ -256,12 +268,13 @@ export function GraphVisualization({ graphPaths }: GraphVisualizationProps) {
         <GraphListView edges={layout.edges} />
       ) : (
         <>
-          <div className="overflow-hidden rounded-[2px] bg-[var(--mc-canvas)]">
+          <div className="max-h-[360px] overflow-auto rounded-[2px] bg-[var(--mc-canvas)]">
             <svg
               role="img"
               aria-label={`Graphe de connaissances : ${layout.nodes.length} nœuds et ${layout.edges.length} liens`}
-              viewBox={`${viewX.toFixed(1)} ${viewY.toFixed(1)} ${viewWidth.toFixed(1)} ${viewHeight.toFixed(1)}`}
-              className="block h-auto w-full select-none"
+              viewBox={`0 0 ${layout.width} ${layout.height}`}
+              style={{ width: `${zoomPercent}%` }}
+              className="mx-auto block h-auto max-w-none select-none"
               onClick={() => setSelection(null)}
             >
               <defs>

@@ -89,6 +89,7 @@ export function useSidebarWidth(): SidebarResizeState {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", finishResize);
       window.removeEventListener("pointercancel", finishResize);
+      window.removeEventListener("blur", finishResize);
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevUserSelect;
       cleanupRef.current = null;
@@ -100,6 +101,7 @@ export function useSidebarWidth(): SidebarResizeState {
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", finishResize);
     window.addEventListener("pointercancel", finishResize);
+    window.addEventListener("blur", finishResize);
   }, []);
 
   useEffect(() => {

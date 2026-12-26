@@ -165,6 +165,7 @@ function extractGraphElements(graphPaths: GraphPathItem[]): {
 }
 
 function assignInitialPositions(nodes: GraphNode[]): void {
+  if (nodes.length === 0) return;
   const cx = GRAPH_WIDTH / 2;
   const cy = GRAPH_HEIGHT / 2;
   if (nodes.length === 1) {
@@ -258,6 +259,12 @@ export function buildGraphLayout(graphPaths: GraphPathItem[]): GraphLayoutResult
   return { width: GRAPH_WIDTH, height: GRAPH_HEIGHT, nodes, edges };
 }
 
+function pillBoundaryDistance(ux: number, uy: number, node: GraphNode, pad: number): number {
+  const tx = ux !== 0 ? (node.rx + pad) / Math.abs(ux) : Infinity;
+  const ty = uy !== 0 ? (node.ry + pad) / Math.abs(uy) : Infinity;
+  return Math.min(tx, ty);
+}
+
 function trimToPillBoundary(fromX: number, fromY: number, target: GraphNode, pad: number) {
   const dx = target.x - fromX;
   const dy = target.y - fromY;
@@ -265,9 +272,7 @@ function trimToPillBoundary(fromX: number, fromY: number, target: GraphNode, pad
   if (dist < 1) return { x: target.x, y: target.y };
   const ux = dx / dist;
   const uy = dy / dist;
-  const tx = ux !== 0 ? (target.rx + pad) / Math.abs(ux) : Infinity;
-  const ty = uy !== 0 ? (target.ry + pad) / Math.abs(uy) : Infinity;
-  const scale = Math.min(tx, ty, dist * 0.45);
+  const scale = Math.min(pillBoundaryDistance(ux, uy, target, pad), Math.max(0, dist - 2));
   return { x: target.x - ux * scale, y: target.y - uy * scale };
 }
 
@@ -280,9 +285,9 @@ export function computeEdgeGeometry(
   if (!source || !target) return null;
 
   if (source.id === target.id) {
-    const loopY = source.y - source.ry - 26;
+    const loopY = source.y - source.ry - 28;
     return {
-      pathD: `M ${source.x - 14} ${source.y - source.ry} C ${source.x - 28} ${loopY}, ${source.x + 28} ${loopY}, ${source.x + 14} ${source.y - source.ry}`,
+      pathD: `M ${source.x - 14} ${source.y - source.ry - 2} C ${source.x - 28} ${loopY}, ${source.x + 28} ${loopY}, ${source.x + 14} ${source.y - source.ry - 6}`,
       labelX: source.x,
       labelY: loopY - 4,
     };
@@ -291,8 +296,14 @@ export function computeEdgeGeometry(
   const dx = target.x - source.x;
   const dy = target.y - source.y;
   const dist = Math.hypot(dx, dy) || 1;
-  const ctrlX = (source.x + target.x) / 2 + (-dy / dist) * edge.curveOffset;
-  const ctrlY = (source.y + target.y) / 2 + (dx / dist) * edge.curveOffset;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const sourceExit = pillBoundaryDistance(ux, uy, source, 3);
+  const targetExit = pillBoundaryDistance(ux, uy, target, 7);
+  const midOffset =
+    sourceExit + targetExit < dist ? (dist + sourceExit - targetExit) / 2 : dist / 2;
+  const ctrlX = source.x + ux * midOffset - uy * edge.curveOffset;
+  const ctrlY = source.y + uy * midOffset + ux * edge.curveOffset;
   const start = trimToPillBoundary(ctrlX, ctrlY, source, 3);
   const end = trimToPillBoundary(ctrlX, ctrlY, target, 7);
   const pathD =

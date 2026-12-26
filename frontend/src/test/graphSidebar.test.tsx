@@ -12,6 +12,7 @@ import {
   SIDEBAR_WIDTH_STORAGE_KEY,
   useSidebarWidth,
 } from "../hooks/useSidebarWidth";
+import { buildGraphLayout, computeEdgeGeometry } from "../lib/graphLayout";
 import { formatEmbeddingStatus } from "../lib/knowledge";
 import type { GraphPathItem, KnowledgeDocument } from "../types/chat";
 
@@ -91,13 +92,23 @@ describe("GraphVisualization", () => {
     expect(screen.getByText("2 relations")).toBeInTheDocument();
 
     const initialViewBox = svg.getAttribute("viewBox");
+    expect(initialViewBox).toBe("0 0 680 340");
+    expect(svg.style.width).toBe("100%");
+
     await user.click(screen.getByRole("button", { name: "Zoom avant" }));
     expect(screen.getByRole("button", { name: "Réinitialiser le zoom" })).toHaveTextContent("115%");
-    expect(svg.getAttribute("viewBox")).not.toBe(initialViewBox);
+    expect(svg.getAttribute("viewBox")).toBe(initialViewBox);
+    expect(svg.style.width).toBe("115%");
 
     await user.click(screen.getByRole("button", { name: "Réinitialiser le zoom" }));
     expect(screen.getByRole("button", { name: "Réinitialiser le zoom" })).toHaveTextContent("100%");
     expect(svg.getAttribute("viewBox")).toBe(initialViewBox);
+    expect(svg.style.width).toBe("100%");
+
+    await user.click(screen.getByRole("button", { name: "Zoom arrière" }));
+    expect(screen.getByRole("button", { name: "Réinitialiser le zoom" })).toHaveTextContent("85%");
+    expect(svg.getAttribute("viewBox")).toBe(initialViewBox);
+    expect(svg.style.width).toBe("85%");
 
     await user.click(screen.getByRole("button", { name: "Liste" }));
     expect(screen.queryByRole("img", { name: /Graphe de connaissances/i })).not.toBeInTheDocument();
@@ -107,6 +118,60 @@ describe("GraphVisualization", () => {
 
     await user.click(screen.getByRole("button", { name: "Graphe" }));
     expect(screen.getByRole("img", { name: /Graphe de connaissances/i })).toBeInTheDocument();
+  });
+
+  it("handles empty graph paths without crashing and trims edge endpoints outside node pills", () => {
+    const emptyLayout = buildGraphLayout([]);
+    expect(emptyLayout.nodes).toEqual([]);
+    expect(emptyLayout.edges).toEqual([]);
+
+    render(<GraphVisualization graphPaths={[]} />);
+    expect(screen.getByText("0 nœuds · 0 liens")).toBeInTheDocument();
+
+    const twoNodeLayout = buildGraphLayout([SAMPLE_GRAPH_PATHS[0]]);
+    const nodeById = new Map(twoNodeLayout.nodes.map((node) => [node.id, node]));
+    const edge = twoNodeLayout.edges[0];
+    const source = nodeById.get(edge.sourceId);
+    const target = nodeById.get(edge.targetId);
+    const geometry = computeEdgeGeometry(edge, nodeById);
+    expect(source).toBeDefined();
+    expect(target).toBeDefined();
+    expect(geometry).not.toBeNull();
+    if (!source || !target || !geometry) return;
+    const match = geometry.pathD.match(/^M ([\d.-]+) ([\d.-]+) L ([\d.-]+) ([\d.-]+)$/);
+    expect(match).not.toBeNull();
+    if (!match) return;
+    const startX = Number(match[1]);
+    const endX = Number(match[3]);
+    expect(startX).toBeGreaterThan(source.x + source.rx);
+    expect(endX).toBeLessThan(target.x - target.rx);
+    expect(startX).toBeLessThan(endX);
+  });
+
+  it("previews focused edges and nodes in GraphInspector on keyboard focus and clears on blur", () => {
+    render(<GraphVisualization graphPaths={SAMPLE_GRAPH_PATHS} />);
+
+    const firstEdge = screen.getByRole("button", {
+      name: /Lien SQLite FTS5 utilise Reciprocal Rank Fusion/i,
+    });
+    fireEvent.focus(firstEdge);
+    expect(
+      screen.getByText(/SQLite FTS5 est combiné via Reciprocal Rank Fusion avec les vecteurs denses/i)
+    ).toBeInTheDocument();
+
+    fireEvent.blur(firstEdge);
+    expect(
+      screen.queryByText(/SQLite FTS5 est combiné via Reciprocal Rank Fusion avec les vecteurs denses/i)
+    ).not.toBeInTheDocument();
+
+    const hubNode = screen.getByRole("button", { name: "Nœud Reciprocal Rank Fusion" });
+    fireEvent.focus(hubNode);
+    expect(screen.getByRole("region", { name: "Détail du nœud Reciprocal Rank Fusion" })).toBeInTheDocument();
+
+    fireEvent.blur(hubNode);
+    expect(
+      screen.queryByRole("region", { name: "Détail du nœud Reciprocal Rank Fusion" })
+    ).not.toBeInTheDocument();
   });
 });
 
@@ -163,6 +228,26 @@ describe("Resizable desktop Sidebar", () => {
 
     const separator = screen.getByRole("separator", { name: "Redimensionner la barre latérale" });
     expect(separator).toHaveAttribute("aria-valuenow", String(SIDEBAR_MAX_WIDTH));
+  });
+
+  it("finishes resize and restores body styles when window blurs mid-drag", () => {
+    render(<ResizableSidebarHarness />);
+    const separator = screen.getByRole("separator", { name: "Redimensionner la barre latérale" });
+
+    fireEvent(separator, new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 288 }));
+    expect(document.body.style.cursor).toBe("col-resize");
+    expect(document.body.style.userSelect).toBe("none");
+
+    fireEvent(window, new MouseEvent("pointermove", { clientX: 340 }));
+    fireEvent(window, new Event("blur"));
+
+    expect(document.body.style.cursor).toBe("");
+    expect(document.body.style.userSelect).toBe("");
+    expect(separator).toHaveAttribute("aria-valuenow", "340");
+    expect(window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)).toBe("340");
+
+    fireEvent(window, new MouseEvent("pointermove", { clientX: 420 }));
+    expect(separator).toHaveAttribute("aria-valuenow", "340");
   });
 });
 
@@ -254,6 +339,143 @@ describe("Background indexing embedding status", () => {
       await vi.advanceTimersByTimeAsync(12000);
     });
     expect(fetchCount).toBe(2);
+    unmount();
+  });
+
+  it("does not abort slow in-flight indexing polls before they settle", async () => {
+    vi.useFakeTimers();
+    const docA: KnowledgeDocument = {
+      id: "kb-slow-a",
+      filename: "Guide_A.pdf",
+      mime_type: "application/pdf",
+      size_bytes: 4096,
+      chunk_count: 4,
+      embedding_status: "indexing",
+      created_at: "2026-06-15T12:00:00.000Z",
+    };
+
+    let getCount = 0;
+    let slowPollAborted = false;
+    let resolveSlowPoll: ((res: Response) => void) | null = null;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      getCount += 1;
+      if (getCount === 1) {
+        return Promise.resolve(new Response(JSON.stringify([docA]), { status: 200 }));
+      }
+      return new Promise<Response>((resolve, reject) => {
+        resolveSlowPoll = resolve;
+        init?.signal?.addEventListener("abort", () => {
+          slowPollAborted = true;
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    });
+
+    const { result, unmount } = renderHook(() =>
+      useKnowledgeBase({ isBackendReady: true, isWakingBackend: false })
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getCount).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(getCount).toBe(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8000);
+    });
+    expect(slowPollAborted).toBe(false);
+    expect(getCount).toBe(2);
+
+    await act(async () => {
+      resolveSlowPoll?.(
+        new Response(JSON.stringify([{ ...docA, embedding_status: "indexed" }]), { status: 200 })
+      );
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.documents[0]?.embedding_status).toBe("indexed");
+    unmount();
+  });
+
+  it("restarts indexing polling when a new indexing document is uploaded after polling stops", async () => {
+    vi.useFakeTimers();
+    const docA: KnowledgeDocument = {
+      id: "kb-restart-a",
+      filename: "Guide_A.pdf",
+      mime_type: "application/pdf",
+      size_bytes: 4096,
+      chunk_count: 4,
+      embedding_status: "indexing",
+      created_at: "2026-06-15T12:00:00.000Z",
+    };
+    const docB: KnowledgeDocument = {
+      id: "kb-restart-b",
+      filename: "Guide_B.pdf",
+      mime_type: "application/pdf",
+      size_bytes: 4096,
+      chunk_count: 5,
+      embedding_status: "indexing",
+      created_at: "2026-06-15T12:05:00.000Z",
+    };
+
+    let getCount = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/knowledge/upload") && init?.method === "POST") {
+        return Promise.resolve(new Response(JSON.stringify(docB), { status: 201 }));
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        return Promise.resolve(new Response(JSON.stringify([docA]), { status: 200 }));
+      }
+      if (getCount <= 4) {
+        return Promise.reject(new Error("Temporary network error"));
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify([
+            { ...docA, embedding_status: "indexed" },
+            { ...docB, embedding_status: "indexed" },
+          ]),
+          { status: 200 }
+        )
+      );
+    });
+
+    const { result, unmount } = renderHook(() =>
+      useKnowledgeBase({ isBackendReady: true, isWakingBackend: false })
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getCount).toBe(1);
+
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+    }
+    expect(getCount).toBe(4);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12000);
+    });
+    expect(getCount).toBe(4);
+
+    await act(async () => {
+      await result.current.uploadDocument(new File(["pdf"], "Guide_B.pdf", { type: "application/pdf" }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(getCount).toBe(5);
+    expect(result.current.documents.every((doc) => doc.embedding_status === "indexed")).toBe(true);
     unmount();
   });
 });
