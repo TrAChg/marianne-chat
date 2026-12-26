@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, FileText, Network, X } from "lucide-react";
 import { useState } from "react";
 import { resolveSourcesRetrievalLabel } from "../lib/knowledge";
 import type { GraphPathItem, RetrievedSource } from "../types/chat";
+import { GraphVisualization } from "./GraphVisualization";
 
 interface SourceCitationsProps {
   sources: RetrievedSource[];
@@ -86,35 +87,7 @@ export function SourceCitations({
             )}
           </button>
 
-          {graphOpen && (
-            <ul className="mt-2 space-y-1.5 border-t border-[var(--mc-surface-active)] pt-2">
-              {graphPaths.map((path, idx) => (
-                <li
-                  key={`${path.evidence_chunk_id}-${path.source_entity}-${path.target_entity}-${idx}`}
-                  title={path.evidence_excerpt}
-                  className="text-[11px] leading-snug text-[var(--mc-ink)]"
-                >
-                  <div className="flex flex-wrap items-center gap-1 font-mono">
-                    <span className="font-semibold text-[var(--mc-ink-strong)]">
-                      {path.source_entity}
-                    </span>
-                    <span className="text-[var(--mc-ink-muted)]">→ {path.relation} →</span>
-                    <span className="font-semibold text-[var(--mc-ink-strong)]">
-                      {path.target_entity}
-                    </span>
-                    {typeof path.evidence_page === "number" && (
-                      <span className="text-[var(--mc-ink-muted)]">· p. {path.evidence_page}</span>
-                    )}
-                  </div>
-                  {path.evidence_excerpt && (
-                    <p className="mt-0.5 line-clamp-2 text-[11px] text-[var(--mc-ink-muted)]">
-                      {path.evidence_excerpt}
-                    </p>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
+          {graphOpen && <GraphVisualization graphPaths={graphPaths} />}
         </div>
       )}
 

@@ -9,6 +9,7 @@ import { TopBar } from "./components/TopBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { useChatSession } from "./hooks/useChatSession";
 import { useKnowledgeBase } from "./hooks/useKnowledgeBase";
+import { useSidebarWidth } from "./hooks/useSidebarWidth";
 import { useTheme } from "./hooks/useTheme";
 import { downloadConversationMarkdown } from "./lib/exportConversation";
 import { knowledgeDocumentToAttachment, sourceToAttachment } from "./lib/knowledge";
@@ -294,6 +295,7 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const { theme, toggleTheme } = useTheme();
+  const sidebarResize = useSidebarWidth();
   const session = useChatSession();
   const knowledge = useKnowledgeBase({
     isWakingBackend: session.isWakingBackend,
@@ -371,6 +373,7 @@ export function App() {
           session.isWakingBackend,
           setPreviewAttachment
         )}
+        resize={sidebarResize}
       />
 
       <main className="flex min-w-0 flex-1 flex-col bg-[var(--mc-canvas)]">

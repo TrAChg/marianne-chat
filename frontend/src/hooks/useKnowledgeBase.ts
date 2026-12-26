@@ -45,6 +45,9 @@ export interface UseKnowledgeBaseOptions {
   isBackendReady?: boolean;
 }
 
+const INDEXING_POLL_INTERVAL_MS = 4000;
+const INDEXING_POLL_MAX_ATTEMPTS = 25;
+
 export function useKnowledgeBase({
   isWakingBackend = false,
   isBackendReady = true,
@@ -113,6 +116,48 @@ export function useKnowledgeBase({
     void refreshDocuments(controller.signal);
     return () => controller.abort();
   }, [isBackendReady, isWakingBackend, refreshDocuments]);
+
+  const hasIndexingDocs = documents.some((doc) => doc.embedding_status === "indexing");
+
+  useEffect(() => {
+    if (!isBackendReady || isWakingBackend || !hasIndexingDocs) return;
+    let pollCount = 0;
+    let consecutiveErrors = 0;
+    let activeController: AbortController | null = null;
+    let cancelled = false;
+
+    const timerId = window.setInterval(() => {
+      if (cancelled || pollCount >= INDEXING_POLL_MAX_ATTEMPTS) {
+        window.clearInterval(timerId);
+        return;
+      }
+      pollCount += 1;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      const seq = loadSeqRef.current;
+
+      void fetchKnowledgeDocuments(controller.signal)
+        .then((list) => {
+          if (cancelled || loadSeqRef.current !== seq) return;
+          consecutiveErrors = 0;
+          setDocuments(list);
+        })
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= 3) {
+            window.clearInterval(timerId);
+          }
+        });
+    }, INDEXING_POLL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timerId);
+      activeController?.abort();
+    };
+  }, [isBackendReady, isWakingBackend, hasIndexingDocs]);
 
   const uploadDocument = useCallback(
     async (file: File): Promise<KnowledgeDocument | null> => {

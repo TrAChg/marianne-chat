@@ -1,5 +1,10 @@
 import { Check, PanelLeftClose, Pencil, Plus, Search, Trash2, X } from "lucide-react";
-import { type RefObject, useState } from "react";
+import { type CSSProperties, type RefObject, useState } from "react";
+import {
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  type SidebarResizeState,
+} from "../hooks/useSidebarWidth";
 import { groupConversationsByDate } from "../lib/dates";
 import type { ConversationSummary } from "../types/chat";
 import { KnowledgeBasePanel, type KnowledgeBasePanelProps } from "./KnowledgeBasePanel";
@@ -17,6 +22,7 @@ interface SidebarProps {
   onDeleteConversation: (id: string) => void;
   onClose: () => void;
   knowledgeBase?: KnowledgeBasePanelProps;
+  resize?: SidebarResizeState;
 }
 
 export function Sidebar({
@@ -32,6 +38,7 @@ export function Sidebar({
   onDeleteConversation,
   onClose,
   knowledgeBase,
+  resize,
 }: SidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -48,10 +55,15 @@ export function Sidebar({
     }
   };
 
+  const desktopStyle = resize
+    ? ({ "--mc-sidebar-width": `${resize.width}px` } as CSSProperties)
+    : undefined;
+
   return (
     <aside
       aria-label="Historique des conversations"
-      className="mc-no-print fixed inset-y-0 left-0 z-30 flex w-72 shrink-0 flex-col bg-[var(--mc-surface)] md:static md:z-auto"
+      style={desktopStyle}
+      className="mc-no-print mc-sidebar-resizable fixed inset-y-0 left-0 z-30 flex w-72 shrink-0 flex-col bg-[var(--mc-surface)] md:relative md:z-auto"
     >
       <div className="flex items-center justify-between px-4 pt-4 pb-3">
         <div className="flex items-center gap-2.5">
@@ -233,6 +245,32 @@ export function Sidebar({
       </nav>
 
       {knowledgeBase && <KnowledgeBasePanel {...knowledgeBase} />}
+
+      {resize && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Redimensionner la barre latérale"
+          aria-valuemin={SIDEBAR_MIN_WIDTH}
+          aria-valuemax={SIDEBAR_MAX_WIDTH}
+          aria-valuenow={resize.width}
+          tabIndex={0}
+          title="Glisser pour redimensionner · Double-clic pour réinitialiser"
+          onPointerDown={resize.startResize}
+          onDoubleClick={resize.resetWidth}
+          onKeyDown={resize.handleResizeKeyDown}
+          className="group absolute inset-y-0 right-0 z-10 hidden w-2 translate-x-1/2 cursor-col-resize select-none md:flex md:items-center md:justify-center focus:outline-none"
+        >
+          <span
+            aria-hidden="true"
+            className={`h-full w-[2px] transition-colors ${
+              resize.isResizing
+                ? "bg-[var(--mc-ink-strong)]"
+                : "bg-transparent group-hover:bg-[var(--mc-ink-muted)] group-focus-visible:bg-[var(--mc-ink-strong)]"
+            }`}
+          />
+        </div>
+      )}
     </aside>
   );
 }
