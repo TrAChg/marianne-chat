@@ -12,7 +12,7 @@ import {
   SIDEBAR_WIDTH_STORAGE_KEY,
   useSidebarWidth,
 } from "../hooks/useSidebarWidth";
-import { buildGraphLayout, computeEdgeGeometry } from "../lib/graphLayout";
+import { buildGraphLayout, computeEdgeGeometry, humanizeRelation } from "../lib/graphLayout";
 import { formatEmbeddingStatus } from "../lib/knowledge";
 import type { GraphPathItem, KnowledgeDocument } from "../types/chat";
 
@@ -479,5 +479,13 @@ describe("Background indexing embedding status", () => {
     expect(getCount).toBe(5);
     expect(result.current.documents.every((doc) => doc.embedding_status === "indexed")).toBe(true);
     unmount();
+  });
+});
+
+describe("humanizeRelation", () => {
+  it("maps structural and macro graph relations to clean French labels", () => {
+    expect(humanizeRelation("contains")).toBe("contient");
+    expect(humanizeRelation("builds_on")).toBe("s'appuie sur");
+    expect(humanizeRelation("connects_to")).toBe("relie à");
   });
 });

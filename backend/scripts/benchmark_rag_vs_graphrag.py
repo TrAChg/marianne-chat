@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from pypdf import PdfReader
+import pymupdf
 from sqlalchemy import func, select
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -24,12 +24,12 @@ from app.services.rag_store import index_attachment, retrieve_hybrid  # noqa: E4
 
 
 def _extract_pdf_pages(pdf_path: Path) -> str:
-    reader = PdfReader(str(pdf_path))
     pages: list[str] = []
-    for idx, page in enumerate(reader.pages, start=1):
-        text = (page.extract_text() or "").strip()
-        if text:
-            pages.append(f"[Page {idx}]\n{text}")
+    with pymupdf.open(str(pdf_path)) as doc:
+        for idx, page in enumerate(doc, start=1):
+            text = (page.get_text("text") or "").strip()
+            if text:
+                pages.append(f"[Page {idx}]\n{text}")
     return "\n\n".join(pages)
 
 

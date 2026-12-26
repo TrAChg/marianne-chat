@@ -18,9 +18,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+import pymupdf
 from google import genai
 from google.genai import types
-from pypdf import PdfReader
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
@@ -214,7 +214,8 @@ async def benchmark_pdf(
     api_key = _resolve_gemini_api_key(options)
     raw_bytes = pdf_path.read_bytes()
     size_mb = round(len(raw_bytes) / (1024 * 1024), 2)
-    page_count = len(PdfReader(str(pdf_path)).pages)
+    with pymupdf.open(str(pdf_path)) as doc:
+        page_count = len(doc)
     extracted = _validate_and_extract_pdf(raw_bytes) or ""
     raw_chars = len(extracted)
     raw_tokens = estimate_token_count(extracted) if extracted else 0

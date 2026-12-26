@@ -1,14 +1,15 @@
 import asyncio
 import hashlib
 import io
+import json
 import re
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+import pymupdf
 from fastapi import HTTPException, UploadFile, status
 from PIL import Image, UnidentifiedImageError
-from pypdf import PdfReader
 
 IMAGE_MIME_TYPES: dict[str, str] = {
     "image/png": ".png",
@@ -43,6 +44,14 @@ ALLOWED_MIME_TYPES: set[str] = {
 }
 
 MAX_EXTRACTED_TEXT_CHARS = 5_000_000
+MAX_OUTLINE_ENTRIES = 250
+
+_PAGE_MARKER_RE = re.compile(r"^\[Page\s+(\d+)\]$")
+_MD_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
+_PART_HEADING_RE = re.compile(r"^(?:Part|PART|Partie)\s+(?:[IVXLCDM]+|\d+)\b(?:\s*[:.\-–—]\s*.*)?$")
+_CHAPTER_HEADING_RE = re.compile(
+    r"^(?:Chapter|CHAPTER|Chapitre)\s+(?:[IVXLCDM]+|\d+)\b(?:\s*[:.\-–—]\s*.*)?$"
+)
 
 
 @dataclass(frozen=True)
@@ -53,6 +62,7 @@ class ProcessedFile:
     size_bytes: int
     storage_path: str
     extracted_text: str | None
+    outline_json: str | None = None
 
 
 def sanitize_filename(raw_filename: str | None) -> str:
@@ -108,7 +118,48 @@ def _validate_image(data: bytes) -> tuple[str, str]:
     return detected_mime, IMAGE_MIME_TYPES[detected_mime]
 
 
-def _validate_and_extract_pdf(data: bytes) -> str | None:
+def _normalize_outline_entries(
+    raw_entries: list[tuple[int, str, int]],
+) -> str | None:
+    entries: list[dict[str, int | str]] = []
+    for level, title, page in raw_entries:
+        clean_title = re.sub(r"\s+", " ", title).strip()
+        if not clean_title or level < 1 or page < 1:
+            continue
+        entries.append({"level": int(level), "title": clean_title[:200], "page": int(page)})
+        if len(entries) >= MAX_OUTLINE_ENTRIES:
+            break
+    if not entries:
+        return None
+    return json.dumps(entries, ensure_ascii=False)
+
+
+def _extract_text_outline(text: str | None) -> str | None:
+    if not text or not text.strip():
+        return None
+    raw_entries: list[tuple[int, str, int]] = []
+    current_page = 1
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        page_match = _PAGE_MARKER_RE.match(stripped)
+        if page_match:
+            current_page = max(1, int(page_match.group(1)))
+            continue
+        md_match = _MD_HEADING_RE.match(stripped)
+        if md_match:
+            raw_entries.append((len(md_match.group(1)), md_match.group(2), current_page))
+        elif len(stripped) <= 140 and _PART_HEADING_RE.match(stripped):
+            raw_entries.append((1, stripped, current_page))
+        elif len(stripped) <= 140 and _CHAPTER_HEADING_RE.match(stripped):
+            raw_entries.append((2, stripped, current_page))
+        if len(raw_entries) >= MAX_OUTLINE_ENTRIES:
+            break
+    return _normalize_outline_entries(raw_entries)
+
+
+def _extract_pdf_text_and_outline(data: bytes) -> tuple[str | None, str | None]:
     if not data.startswith(b"%PDF-"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -116,22 +167,30 @@ def _validate_and_extract_pdf(data: bytes) -> str | None:
         )
 
     try:
-        reader = PdfReader(io.BytesIO(data))
-        pages_text: list[str] = []
-        for idx, page in enumerate(reader.pages, start=1):
-            text = (page.extract_text() or "").strip()
-            if text:
-                pages_text.append(f"[Page {idx}]\n{text}")
+        with pymupdf.open(stream=data, filetype="pdf") as doc:
+            pages_text: list[str] = []
+            for idx, page in enumerate(doc, start=1):
+                text = (page.get_text("text") or "").strip()
+                if text:
+                    pages_text.append(f"[Page {idx}]\n{text}")
+            toc_raw = doc.get_toc(simple=True)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unable to parse PDF file.",
         ) from exc
 
-    if not pages_text:
-        return None
-    joined = "\n\n".join(pages_text)
-    return joined[:MAX_EXTRACTED_TEXT_CHARS]
+    extracted_text = "\n\n".join(pages_text)[:MAX_EXTRACTED_TEXT_CHARS] if pages_text else None
+    toc_entries: list[tuple[int, str, int]] = [
+        (int(item[0]), str(item[1]), int(item[2])) for item in toc_raw if len(item) >= 3
+    ]
+    outline_json = _normalize_outline_entries(toc_entries) or _extract_text_outline(extracted_text)
+    return extracted_text, outline_json
+
+
+def _validate_and_extract_pdf(data: bytes) -> str | None:
+    extracted_text, _ = _extract_pdf_text_and_outline(data)
+    return extracted_text
 
 
 def _validate_and_extract_text(data: bytes) -> str:
@@ -209,17 +268,21 @@ class FileProcessor:
             )
 
         extracted_text: str | None = None
+        outline_json: str | None = None
 
         if target_mime in IMAGE_MIME_TYPES:
             canonical_mime, ext = await asyncio.to_thread(_validate_image, data)
         elif target_mime == "application/pdf":
             canonical_mime = "application/pdf"
             ext = ".pdf"
-            extracted_text = await asyncio.to_thread(_validate_and_extract_pdf, data)
+            extracted_text, outline_json = await asyncio.to_thread(
+                _extract_pdf_text_and_outline, data
+            )
         else:
             canonical_mime = target_mime
             ext = ".md" if target_mime == "text/markdown" else ".txt"
             extracted_text = await asyncio.to_thread(_validate_and_extract_text, data)
+            outline_json = await asyncio.to_thread(_extract_text_outline, extracted_text)
 
         return await self._store_bytes(
             client_id=client_id,
@@ -228,6 +291,7 @@ class FileProcessor:
             ext=ext,
             data=data,
             extracted_text=extracted_text,
+            outline_json=outline_json,
         )
 
     async def save_text_document(
@@ -241,13 +305,16 @@ class FileProcessor:
         safe_name = sanitize_filename(filename)
         data = content.encode("utf-8")
         ext = ".md" if mime_type == "text/markdown" else ".txt"
+        capped_text = content[:MAX_EXTRACTED_TEXT_CHARS]
+        outline_json = await asyncio.to_thread(_extract_text_outline, capped_text)
         return await self._store_bytes(
             client_id=client_id,
             filename=safe_name,
             canonical_mime=mime_type,
             ext=ext,
             data=data,
-            extracted_text=content[:MAX_EXTRACTED_TEXT_CHARS],
+            extracted_text=capped_text,
+            outline_json=outline_json,
         )
 
     async def _store_bytes(
@@ -259,6 +326,7 @@ class FileProcessor:
         ext: str,
         data: bytes,
         extracted_text: str | None,
+        outline_json: str | None = None,
     ) -> ProcessedFile:
         attachment_id = str(uuid.uuid4())
         client_dir_name = hashlib.sha256(client_id.encode("utf-8")).hexdigest()[:24]
@@ -273,6 +341,7 @@ class FileProcessor:
             size_bytes=len(data),
             storage_path=str(storage_path),
             extracted_text=extracted_text,
+            outline_json=outline_json,
         )
 
     @staticmethod

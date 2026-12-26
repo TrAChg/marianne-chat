@@ -5,11 +5,13 @@ from sqlalchemy import and_, bindparam, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Attachment, DocumentChunk
+from app.services.query_intent import is_global_overview_query
 from app.services.rag_context import (
     MAX_RAG_CONTEXT_CHARS,
     RetrievedSource,
     build_fts5_queries,
     extract_query_tokens,
+    format_document_outline,
     format_rag_context,
     make_excerpt,
     normalize_search_text,
@@ -44,11 +46,14 @@ __all__ = [
     "delete_chunks_for_attachment",
     "delete_chunks_for_conversation",
     "expand_neighbor_chunks",
+    "format_document_outline",
     "format_rag_context",
     "index_attachment",
     "index_attachment_fast",
     "is_toc_like_chunk",
     "link_attachment_chunks_to_conversation",
+    "load_scoped_document_outline",
+    "retrieve_global_overview",
     "retrieve_hybrid",
 ]
 
@@ -239,6 +244,119 @@ def _fuse_ranks(
     return results
 
 
+async def _load_scoped_attachment_outlines(
+    db: AsyncSession,
+    client_id: str,
+    conversation_id: str | None,
+) -> list[tuple[str, str, str | None]]:
+    stmt = (
+        select(Attachment.id, Attachment.filename, Attachment.outline_json)
+        .where(Attachment.client_id == client_id)
+        .order_by(Attachment.created_at.asc(), Attachment.id.asc())
+    )
+    if conversation_id:
+        stmt = stmt.where(
+            or_(
+                Attachment.is_knowledge_base.is_(True),
+                and_(
+                    Attachment.conversation_id == conversation_id,
+                    Attachment.message_id.is_not(None),
+                ),
+            )
+        )
+    else:
+        stmt = stmt.where(Attachment.is_knowledge_base.is_(True))
+    rows = (await db.execute(stmt)).all()
+    return [(str(r[0]), str(r[1]), str(r[2]) if r[2] else None) for r in rows]
+
+
+async def load_scoped_document_outline(
+    db: AsyncSession,
+    client_id: str,
+    conversation_id: str | None,
+) -> str:
+    scoped = await _load_scoped_attachment_outlines(db, client_id, conversation_id)
+    outlines = [(name, raw) for _, name, raw in scoped if raw]
+    return format_document_outline(outlines)
+
+
+def _sample_even_indices(total: int, count: int) -> list[int]:
+    if total <= 0 or count <= 0:
+        return []
+    if count >= total:
+        return list(range(total))
+    if count == 1:
+        return [0]
+    indices: list[int] = []
+    seen: set[int] = set()
+    for i in range(count):
+        idx = round(i * (total - 1) / (count - 1))
+        if idx not in seen:
+            seen.add(idx)
+            indices.append(idx)
+    return indices
+
+
+async def retrieve_global_overview(
+    db: AsyncSession,
+    *,
+    client_id: str,
+    conversation_id: str | None,
+    top_k: int = 8,
+) -> tuple[list[RetrievedSource], str]:
+    scoped = await _load_scoped_attachment_outlines(db, client_id, conversation_id)
+    if not scoped or top_k <= 0:
+        return [], ""
+    document_outline = format_document_outline([(name, raw) for _, name, raw in scoped if raw])
+    att_ids = [att_id for att_id, _, _ in scoped]
+    filenames = {att_id: name for att_id, name, _ in scoped}
+    stmt = (
+        select(DocumentChunk)
+        .where(DocumentChunk.client_id == client_id, DocumentChunk.attachment_id.in_(att_ids))
+        .order_by(DocumentChunk.attachment_id.asc(), DocumentChunk.chunk_index.asc())
+    )
+    chunks = list((await db.execute(stmt)).scalars().all())
+    if not chunks:
+        return [], document_outline
+
+    by_att: dict[str, list[DocumentChunk]] = {att_id: [] for att_id in att_ids}
+    for chunk in chunks:
+        by_att.setdefault(chunk.attachment_id, []).append(chunk)
+
+    structured_ids = [
+        att_id
+        for att_id, _, raw_outline in scoped
+        if by_att.get(att_id) and (raw_outline is not None or len(by_att[att_id]) >= 2)
+    ]
+    sample_ids = structured_ids or [att_id for att_id in att_ids if by_att.get(att_id)]
+    total_pool = sum(len(by_att[att_id]) for att_id in sample_ids)
+
+    target = max(top_k, 8)
+    chosen: list[DocumentChunk] = []
+    for att_id in sample_ids:
+        group = by_att[att_id]
+        quota = max(1, round(target * len(group) / max(1, total_pool)))
+        for idx in _sample_even_indices(len(group), quota):
+            chosen.append(group[idx])
+
+    sources = [
+        RetrievedSource(
+            index=idx,
+            chunk_id=chunk.id,
+            attachment_id=chunk.attachment_id,
+            filename=filenames.get(chunk.attachment_id, ""),
+            page_number=chunk.page_number,
+            excerpt=make_excerpt(chunk.content),
+            score=1.0,
+            retrieval_mode="global_overview",
+            content=chunk.content,
+            chunk_index=chunk.chunk_index,
+        )
+        for idx, chunk in enumerate(chosen[:target], start=1)
+    ]
+    return sources, document_outline
+
+
 async def retrieve_hybrid(
     db: AsyncSession,
     embedding_service: EmbeddingService,
@@ -251,6 +369,11 @@ async def retrieve_hybrid(
 ) -> list[RetrievedSource]:
     if not query.strip() or top_k <= 0:
         return []
+    if is_global_overview_query(query):
+        sources, _ = await retrieve_global_overview(
+            db, client_id=client_id, conversation_id=conversation_id, top_k=top_k
+        )
+        return sources
 
     stmt = (
         select(DocumentChunk, Attachment.filename)

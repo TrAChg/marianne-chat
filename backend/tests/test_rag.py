@@ -1060,7 +1060,7 @@ async def test_large_multipage_textbook_indexed_past_page_62_without_truncation(
     filler_lines = [
         "Ce paragraphe presente des rappels mathematiques generaux sur l'analyse de donnees, "
         "les espaces vectoriels euclidiens et les matrices de covariance empiriques."
-    ] * 12
+    ] * 15
     filler = "\n".join(filler_lines)
 
     page_texts: list[str] = []

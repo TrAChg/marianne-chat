@@ -148,6 +148,7 @@ async def upload_knowledge_document(
         size_bytes=processed.size_bytes,
         storage_path=processed.storage_path,
         extracted_text=processed.extracted_text,
+        outline_json=processed.outline_json,
         is_knowledge_base=True,
     )
     db.add(attachment)
@@ -211,6 +212,7 @@ async def load_demo_knowledge_document(
         size_bytes=processed.size_bytes,
         storage_path=processed.storage_path,
         extracted_text=processed.extracted_text,
+        outline_json=processed.outline_json,
         is_knowledge_base=True,
     )
     db.add(attachment)

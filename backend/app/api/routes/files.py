@@ -92,6 +92,7 @@ async def upload_file(
         size_bytes=processed.size_bytes,
         storage_path=processed.storage_path,
         extracted_text=processed.extracted_text,
+        outline_json=processed.outline_json,
     )
     db.add(attachment)
     if attachment.extracted_text:

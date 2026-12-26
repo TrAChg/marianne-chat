@@ -92,6 +92,7 @@ class Attachment(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     storage_path: Mapped[str] = mapped_column(String(512), nullable=False)
     extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    outline_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_knowledge_base: Mapped[bool] = mapped_column(
         Boolean, default=False, index=True, nullable=False
     )
