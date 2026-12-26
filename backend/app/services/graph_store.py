@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -110,28 +110,32 @@ def _reindex_sources(sources: list[RetrievedSource]) -> list[RetrievedSource]:
     return [replace(source, index=idx) for idx, source in enumerate(sources, start=1)]
 
 
+@dataclass(frozen=True)
+class _FinalizeGraphRequest:
+    client_id: str
+    baseline_sources: list[RetrievedSource]
+    bridge_sources: list[RetrievedSource]
+    graph_paths: list[GraphPath]
+    query: str
+    expand_neighbors: bool
+
+
 async def _finalize_graph_sources(
     db: AsyncSession,
-    client_id: str,
-    baseline_sources: list[RetrievedSource],
-    bridge_sources: list[RetrievedSource],
-    graph_paths: list[GraphPath],
-    *,
-    query: str,
-    expand_neighbors: bool,
+    req: _FinalizeGraphRequest,
 ) -> list[RetrievedSource]:
-    seen_ids = {source.chunk_id for source in baseline_sources}
+    seen_ids = {source.chunk_id for source in req.baseline_sources}
     prioritized = [
-        *baseline_sources,
-        *(source for source in bridge_sources if source.chunk_id not in seen_ids),
+        *req.baseline_sources,
+        *(source for source in req.bridge_sources if source.chunk_id not in seen_ids),
     ]
-    source_budget = compute_source_context_budget(graph_paths)
-    if expand_neighbors:
+    source_budget = compute_source_context_budget(req.graph_paths)
+    if req.expand_neighbors:
         return await expand_neighbor_chunks(
             db,
-            client_id,
+            req.client_id,
             prioritized,
-            query=query,
+            query=req.query,
             max_context_chars=source_budget,
         )
     budgeted = enforce_context_budget(prioritized, max_context_chars=source_budget)
@@ -189,12 +193,14 @@ async def retrieve_graph_rag(
     )
     merged = await _finalize_graph_sources(
         db,
-        client_id,
-        baseline_sources,
-        bridge_sources,
-        graph_paths,
-        query=query,
-        expand_neighbors=expand_neighbors,
+        _FinalizeGraphRequest(
+            client_id=client_id,
+            baseline_sources=baseline_sources,
+            bridge_sources=bridge_sources,
+            graph_paths=graph_paths,
+            query=query,
+            expand_neighbors=expand_neighbors,
+        ),
     )
     return merged, graph_paths
 
