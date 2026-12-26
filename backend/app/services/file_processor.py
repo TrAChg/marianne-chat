@@ -121,16 +121,21 @@ def _validate_image(data: bytes) -> tuple[str, str]:
 def _normalize_outline_entries(
     raw_entries: list[tuple[int, str, int]],
 ) -> str | None:
-    entries: list[dict[str, int | str]] = []
+    cleaned: list[tuple[int, str, int]] = []
     for level, title, page in raw_entries:
         clean_title = re.sub(r"\s+", " ", title).strip()
         if not clean_title or level < 1 or page < 1:
             continue
-        entries.append({"level": int(level), "title": clean_title[:200], "page": int(page)})
-        if len(entries) >= MAX_OUTLINE_ENTRIES:
-            break
-    if not entries:
+        cleaned.append((int(level), clean_title[:200], int(page)))
+    if not cleaned:
         return None
+    if len(cleaned) > MAX_OUTLINE_ENTRIES:
+        kept = sorted(
+            range(len(cleaned)),
+            key=lambda idx: (cleaned[idx][0], idx),
+        )[:MAX_OUTLINE_ENTRIES]
+        cleaned = [cleaned[idx] for idx in sorted(kept)]
+    entries = [{"level": lvl, "title": ttl, "page": pg} for lvl, ttl, pg in cleaned]
     return json.dumps(entries, ensure_ascii=False)
 
 
@@ -154,8 +159,6 @@ def _extract_text_outline(text: str | None) -> str | None:
             raw_entries.append((1, stripped, current_page))
         elif len(stripped) <= 140 and _CHAPTER_HEADING_RE.match(stripped):
             raw_entries.append((2, stripped, current_page))
-        if len(raw_entries) >= MAX_OUTLINE_ENTRIES:
-            break
     return _normalize_outline_entries(raw_entries)
 
 

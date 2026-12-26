@@ -19,6 +19,10 @@ _PROMPT_TAG_RE = re.compile(
     r"</?\s*(?:knowledge_graph_paths|retrieved_context|document_outline)\s*>",
     flags=re.IGNORECASE,
 )
+_OUTLINE_WRAPPER_RE = re.compile(
+    r"^\s*<\s*document_outline\s*>(.*)</\s*document_outline\s*>\s*$",
+    flags=re.IGNORECASE | re.DOTALL,
+)
 _TAG_REMOVED_PLACEHOLDER = "[closing_tag_removed]"
 
 # fmt: off
@@ -172,32 +176,43 @@ def _sanitize_graph_text(value: str) -> str:
     return re.sub(r"\s+", " ", _sanitize_prompt_text(value)).strip()
 
 
-def _format_outline_lines(filename: str, raw_json: str, budget: int) -> list[str]:
+def _sanitize_document_outline_block(document_outline: str) -> str:
+    if not document_outline:
+        return ""
+    match = _OUTLINE_WRAPPER_RE.match(document_outline)
+    inner = match.group(1) if match else document_outline
+    safe_inner = _sanitize_prompt_text(inner).strip()
+    if not safe_inner:
+        return ""
+    return f"<document_outline>\n{safe_inner}\n</document_outline>"
+
+
+def _parse_outline_lines(raw_json: str) -> list[tuple[int, str]]:
     try:
         entries = json.loads(raw_json)
     except json.JSONDecodeError:
         return []
-    if not isinstance(entries, list) or not entries:
+    if not isinstance(entries, list):
         return []
-    header = f"=== {_sanitize_graph_text(filename)} ==="
-    if len(header) + 1 > budget:
-        return []
-    lines = [header]
-    used = len(header) + 1
+    parsed: list[tuple[int, str]] = []
     for item in entries:
         if not isinstance(item, dict):
             continue
         title = _sanitize_graph_text(str(item.get("title", "")))
         level, page = item.get("level"), item.get("page")
-        if not title or not isinstance(level, int) or not isinstance(page, int):
+        if (
+            not title
+            or isinstance(level, bool)
+            or isinstance(page, bool)
+            or not isinstance(level, int)
+            or not isinstance(page, int)
+            or level < 1
+            or page < 1
+        ):
             continue
         indent = "  " * max(0, min(level, 3) - 1)
-        line = f"{indent}- {title} (p. {page})"
-        if used + len(line) + 1 > budget:
-            break
-        lines.append(line)
-        used += len(line) + 1
-    return lines if len(lines) > 1 else []
+        parsed.append((level, f"{indent}- {title} (p. {page})"))
+    return parsed
 
 
 def format_document_outline(
@@ -207,16 +222,31 @@ def format_document_outline(
 ) -> str:
     if not outlines or max_chars <= 0:
         return ""
-    lines: list[str] = []
-    used = 0
-    for filename, raw_json in outlines:
-        block = _format_outline_lines(filename, raw_json, max_chars - used)
-        if not block:
-            continue
-        lines.extend(block)
-        used += sum(len(line) + 1 for line in block)
-    if not lines:
+    headers: list[str] = []
+    candidates: list[tuple[int, int, int, str]] = []
+    for doc_idx, (filename, raw_json) in enumerate(outlines):
+        headers.append(f"=== {_sanitize_graph_text(filename)} ===")
+        for entry_idx, (level, line) in enumerate(_parse_outline_lines(raw_json)):
+            candidates.append((level, doc_idx, entry_idx, line))
+    if not candidates:
         return ""
+
+    selected: dict[int, list[tuple[int, str]]] = {}
+    used = 0
+    for _level, doc_idx, entry_idx, line in sorted(candidates):
+        header_cost = len(headers[doc_idx]) + 1 if doc_idx not in selected else 0
+        cost = header_cost + len(line) + 1
+        if used + cost > max_chars:
+            break
+        selected.setdefault(doc_idx, []).append((entry_idx, line))
+        used += cost
+
+    if not selected:
+        return ""
+    lines: list[str] = []
+    for doc_idx in sorted(selected):
+        lines.append(headers[doc_idx])
+        lines.extend(line for _, line in sorted(selected[doc_idx]))
     body = "\n".join(lines)
     return f"<document_outline>\n{body}\n</document_outline>"
 
@@ -285,7 +315,8 @@ def compute_source_context_budget(
     max_context_chars: int = MAX_RAG_CONTEXT_CHARS,
 ) -> int:
     graph_block = format_graph_paths(graph_paths) if graph_paths else ""
-    extra_len = len(graph_block) + len(document_outline)
+    outline_block = _sanitize_document_outline_block(document_outline)
+    extra_len = len(graph_block) + len(outline_block)
     return _remaining_source_budget(extra_len, max_context_chars)
 
 
@@ -311,17 +342,18 @@ def format_rag_context(
     document_outline: str = "",
     max_context_chars: int = MAX_RAG_CONTEXT_CHARS,
 ) -> str:
-    if not sources and not graph_paths and not document_outline:
+    outline_block = _sanitize_document_outline_block(document_outline)
+    graph_block = format_graph_paths(graph_paths) if graph_paths else ""
+    if not sources and not graph_block and not outline_block:
         return ""
 
     sections: list[str] = []
-    if document_outline:
-        sections.append(document_outline)
-    graph_block = format_graph_paths(graph_paths) if graph_paths else ""
+    if outline_block:
+        sections.append(outline_block)
     if graph_block:
         sections.append(graph_block)
     if sources:
-        extra_len = len(graph_block) + len(document_outline)
+        extra_len = len(graph_block) + len(outline_block)
         remaining_budget = _remaining_source_budget(extra_len, max_context_chars)
         budgeted = enforce_context_budget(sources, max_context_chars=remaining_budget)
         ordered = sort_sources_reading_order(budgeted)
@@ -334,9 +366,7 @@ def format_rag_context(
         joined = "\n\n---\n\n".join(blocks)
         sections.append(f"<retrieved_context>\n{joined}\n</retrieved_context>")
 
-    untrusted_tags = _format_untrusted_tags(
-        bool(document_outline), bool(graph_paths), bool(sources)
-    )
+    untrusted_tags = _format_untrusted_tags(bool(outline_block), bool(graph_block), bool(sources))
 
     graph_directive = (
         "4. La balise <knowledge_graph_paths> liste des relations entre entités extraites du "

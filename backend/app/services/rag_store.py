@@ -297,6 +297,33 @@ def _sample_even_indices(total: int, count: int) -> list[int]:
     return indices
 
 
+def _allocate_overview_quotas(counts: list[int], target: int) -> list[int]:
+    budget = min(max(0, target), sum(counts))
+    quotas = [0] * len(counts)
+    remaining = budget
+    for idx, count in enumerate(counts):
+        if count > 0 and remaining > 0:
+            quotas[idx] = 1
+            remaining -= 1
+
+    spare = [count - quota for count, quota in zip(counts, quotas, strict=True)]
+    total_spare = sum(spare)
+    if remaining <= 0 or total_spare <= 0:
+        return quotas
+
+    raw_shares = [remaining * s / total_spare for s in spare]
+    added = [min(spare[i], int(raw_shares[i])) for i in range(len(counts))]
+    quotas = [q + inc for q, inc in zip(quotas, added, strict=True)]
+    remaining -= sum(added)
+    remainders = sorted(
+        (i for i in range(len(counts)) if quotas[i] < counts[i]),
+        key=lambda i: (-(raw_shares[i] - added[i]), i),
+    )
+    for i in remainders[:remaining]:
+        quotas[i] += 1
+    return quotas
+
+
 async def retrieve_global_overview(
     db: AsyncSession,
     *,
@@ -323,19 +350,14 @@ async def retrieve_global_overview(
     for chunk in chunks:
         by_att.setdefault(chunk.attachment_id, []).append(chunk)
 
-    structured_ids = [
-        att_id
-        for att_id, _, raw_outline in scoped
-        if by_att.get(att_id) and (raw_outline is not None or len(by_att[att_id]) >= 2)
-    ]
-    sample_ids = structured_ids or [att_id for att_id in att_ids if by_att.get(att_id)]
-    total_pool = sum(len(by_att[att_id]) for att_id in sample_ids)
-
+    sample_ids = [att_id for att_id in att_ids if by_att.get(att_id)]
     target = max(top_k, 8)
+    quotas = _allocate_overview_quotas([len(by_att[att_id]) for att_id in sample_ids], target)
     chosen: list[DocumentChunk] = []
-    for att_id in sample_ids:
+    for att_id, quota in zip(sample_ids, quotas, strict=True):
+        if quota <= 0:
+            continue
         group = by_att[att_id]
-        quota = max(1, round(target * len(group) / max(1, total_pool)))
         for idx in _sample_even_indices(len(group), quota):
             chosen.append(group[idx])
 
@@ -352,7 +374,7 @@ async def retrieve_global_overview(
             content=chunk.content,
             chunk_index=chunk.chunk_index,
         )
-        for idx, chunk in enumerate(chosen[:target], start=1)
+        for idx, chunk in enumerate(chosen, start=1)
     ]
     return sources, document_outline
 

@@ -759,7 +759,7 @@ async def test_unretrieved_chat_attachment_retains_payload_when_kb_sources_match
         res = await client.post(
             f"/api/conversations/{conv_id}/messages/stream",
             json={
-                "content": "Résume ce document",
+                "content": "Explique l'architecture de Marianne Chat",
                 "attachment_ids": [facture["id"]],
                 "use_rag": True,
             },
