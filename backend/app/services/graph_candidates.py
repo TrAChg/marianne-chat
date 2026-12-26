@@ -44,6 +44,21 @@ _METHOD_HINTS: frozenset[str] = frozenset(
         "transformation", "learning", "apprentissage", "model", "modele", "mixture",
     }
 )  # fmt: skip
+_ACRONYM_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "by", "as", "not", "on", "if", "at", "up", "no", "so", "out", "off", "all", "any", "but",
+        "new", "old", "one", "two", "see", "use", "may", "now", "yet", "own", "per", "via", "also",
+        "both", "each", "else", "even", "ever", "just", "less", "many", "more", "most", "much",
+        "must", "none", "only", "over", "same", "such", "than", "then", "very", "well", "used",
+        "using", "true", "false", "null", "deux", "trois", "autre", "autres", "soit", "entre",
+        "sous", "avant", "apres", "selon", "comme", "ainsi", "aussi", "toute", "toutes", "moins",
+        "select", "where", "order", "group", "values", "set", "case", "when", "limit", "offset",
+        "having", "union", "join", "left", "right", "inner", "outer", "cross", "insert", "update",
+        "delete", "create", "alter", "drop", "begin", "commit", "end", "default", "check",
+        "unique", "primary", "foreign", "key",
+        "rm", "rn", "rd", "rk", "rp", "rq",
+    }
+)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -75,7 +90,13 @@ def _trim_noise_edges(tokens: list[str]) -> list[str]:
 
 
 def _is_valid_acronym(raw: str) -> bool:
-    if raw.isdigit() or fold(raw) in _GENERIC_TERMS or fold(raw) in STOPWORDS:
+    folded = fold(raw)
+    if (
+        raw.isdigit()
+        or folded in _GENERIC_TERMS
+        or folded in STOPWORDS
+        or folded in _ACRONYM_STOPWORDS
+    ):
         return False
     return not _ROMAN_RE.match(raw)
 

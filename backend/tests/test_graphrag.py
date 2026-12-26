@@ -399,6 +399,18 @@ def test_roman_numeral_filter_keeps_technical_acronyms() -> None:
         assert numeral not in candidates
 
 
+def test_acronym_stopwords_filter_boilerplate_and_keep_domain_acronyms() -> None:
+    content = (
+        "BY AS NOT DEUX AUTRES RM RN RD are noise tokens. "
+        "SVD PCA MVCC WAL VACUUM GIN ML DL are domain acronyms."
+    )
+    candidates = find_candidates(content)
+    for noise in ("by", "as", "not", "deux", "autres", "rm", "rn", "rd"):
+        assert noise not in candidates
+    for acronym in ("svd", "pca", "mvcc", "wal", "vacuum", "gin", "ml", "dl"):
+        assert acronym in candidates
+
+
 def test_graph_extractor_rejects_cross_sentence_multi_word_mentions() -> None:
     chunks = [
         GraphChunk(
