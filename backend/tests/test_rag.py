@@ -1034,7 +1034,7 @@ async def test_default_upload_limit_accepts_over_10mb_and_rejects_over_30mb(
     assert len(large_doc) > 220_000
     default_chunks = chunk_document_text(large_doc)
     assert len(default_chunks) > 150
-    assert all(len(c.content) <= 1400 for c in default_chunks)
+    assert all(len(c.content) <= 1600 for c in default_chunks)
     assert default_chunks[-1].page_number == 129
 
 

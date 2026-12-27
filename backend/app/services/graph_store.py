@@ -25,16 +25,20 @@ from app.services.graph_traversal import (
 )
 from app.services.query_intent import is_global_overview_query
 from app.services.rag_context import (
+    DETAIL_CONTEXT_BUDGET_CHARS,
+    GRAPH_SUPPLEMENT_BUDGET_CHARS,
+    MAX_RAG_CONTEXT_CHARS,
     RetrievedSource,
     compute_source_context_budget,
     enforce_context_budget,
+    format_graph_paths,
     make_excerpt,
     sort_sources_reading_order,
 )
 from app.services.rag_embeddings import EmbeddingService
 from app.services.rag_store import expand_neighbor_chunks, retrieve_global_overview, retrieve_hybrid
 
-DEFAULT_MAX_BRIDGE_CHUNKS = 5
+DEFAULT_MAX_BRIDGE_CHUNKS = 3
 DEFAULT_MAX_GRAPH_PATHS = 16
 
 
@@ -127,30 +131,54 @@ class _FinalizeGraphRequest:
     query: str
     expand_neighbors: bool
     document_outline: str = ""
+    is_global: bool = False
+    max_bridge_chunks: int = DEFAULT_MAX_BRIDGE_CHUNKS
 
 
 async def _finalize_graph_sources(
     db: AsyncSession,
     req: _FinalizeGraphRequest,
 ) -> list[RetrievedSource]:
-    seen_ids = {source.chunk_id for source in req.baseline_sources}
-    prioritized = [
-        *req.baseline_sources,
-        *(source for source in req.bridge_sources if source.chunk_id not in seen_ids),
-    ]
-    source_budget = compute_source_context_budget(
-        req.graph_paths, document_outline=req.document_outline
-    )
+    if req.is_global:
+        seen_ids = {source.chunk_id for source in req.baseline_sources}
+        prioritized = [
+            *req.baseline_sources,
+            *(source for source in req.bridge_sources if source.chunk_id not in seen_ids),
+        ]
+        source_budget = compute_source_context_budget(
+            req.graph_paths,
+            document_outline=req.document_outline,
+            max_context_chars=MAX_RAG_CONTEXT_CHARS,
+        )
+        budgeted = enforce_context_budget(prioritized, max_context_chars=source_budget)
+        return _reindex_sources(sort_sources_reading_order(budgeted))
+
     if req.expand_neighbors:
-        return await expand_neighbor_chunks(
+        detail_sources = await expand_neighbor_chunks(
             db,
             req.client_id,
-            prioritized,
+            req.baseline_sources,
             query=req.query,
-            max_context_chars=source_budget,
+            max_context_chars=DETAIL_CONTEXT_BUDGET_CHARS,
         )
-    budgeted = enforce_context_budget(prioritized, max_context_chars=source_budget)
-    return _reindex_sources(sort_sources_reading_order(budgeted))
+    else:
+        detail_sources = enforce_context_budget(
+            req.baseline_sources,
+            max_context_chars=DETAIL_CONTEXT_BUDGET_CHARS,
+        )
+
+    detail_ids = {source.chunk_id for source in detail_sources}
+    graph_paths_len = len(format_graph_paths(req.graph_paths)) if req.graph_paths else 0
+    supplement_budget = max(0, GRAPH_SUPPLEMENT_BUDGET_CHARS - graph_paths_len)
+    bridge_candidates = [
+        source for source in req.bridge_sources if source.chunk_id not in detail_ids
+    ][: req.max_bridge_chunks]
+    budgeted_bridges = enforce_context_budget(
+        bridge_candidates,
+        max_context_chars=supplement_budget,
+    )
+    merged = sort_sources_reading_order([*detail_sources, *budgeted_bridges])
+    return _reindex_sources(merged)
 
 
 @dataclass(frozen=True)
@@ -205,6 +233,8 @@ async def _retrieve_global_graph_rag(
             query=req.query,
             expand_neighbors=False,
             document_outline=document_outline,
+            is_global=True,
+            max_bridge_chunks=req.max_bridge_chunks,
         ),
     )
     return merged, graph_paths
@@ -217,7 +247,7 @@ async def retrieve_graph_rag(
     client_id: str,
     conversation_id: str | None,
     query: str,
-    top_k: int = 8,
+    top_k: int = 10,
     max_bridge_chunks: int = DEFAULT_MAX_BRIDGE_CHUNKS,
     max_paths: int = DEFAULT_MAX_GRAPH_PATHS,
     expand_neighbors: bool = False,
@@ -293,6 +323,7 @@ async def retrieve_graph_rag(
             graph_paths=graph_paths,
             query=query,
             expand_neighbors=expand_neighbors,
+            max_bridge_chunks=max_bridge_chunks,
         ),
     )
     return merged, graph_paths

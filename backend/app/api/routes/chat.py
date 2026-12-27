@@ -44,6 +44,7 @@ from app.services.rag_store import (
     load_scoped_document_outline,
     retrieve_hybrid,
 )
+from app.services.visual_grounding import prepare_visual_grounding
 
 router = APIRouter(prefix="/api/conversations", tags=["chat"])
 
@@ -296,6 +297,14 @@ async def stream_message(
         file_processor,
         omitted_attachment_ids={source.attachment_id for source in sources},
     )
+    chat_history, visual_pages = await prepare_visual_grounding(
+        db,
+        file_processor,
+        chat_history,
+        client_id=client_id,
+        sources=sources,
+        query=content,
+    )
     should_auto_title = (
         len(kept_messages) == 0 and refreshed_conv.title == DEFAULT_CONVERSATION_TITLE
     )
@@ -314,6 +323,7 @@ async def stream_message(
                 first_user_prompt=content,
                 sources=sources,
                 graph_paths=graph_paths,
+                visual_pages=visual_pages,
             )
         ),
         media_type="text/event-stream",
@@ -400,6 +410,14 @@ async def regenerate_message(
         file_processor,
         omitted_attachment_ids={source.attachment_id for source in sources},
     )
+    chat_history, visual_pages = await prepare_visual_grounding(
+        db,
+        file_processor,
+        chat_history,
+        client_id=client_id,
+        sources=sources,
+        query=preceding_user.content,
+    )
 
     return StreamingResponse(
         stream_assistant_response(
@@ -415,6 +433,7 @@ async def regenerate_message(
                 first_user_prompt=preceding_user.content,
                 sources=sources,
                 graph_paths=graph_paths,
+                visual_pages=visual_pages,
             )
         ),
         media_type="text/event-stream",

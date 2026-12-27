@@ -20,6 +20,7 @@ from app.services.llm_client import (
     StreamTokenEvent,
 )
 from app.services.rag_context import RetrievedSource, serialize_sources
+from app.services.visual_grounding import VisualPageRef
 
 SSE_HEADERS = {
     "Cache-Control": "no-cache",
@@ -41,6 +42,7 @@ class AssistantStreamContext:
     first_user_prompt: str
     sources: list[RetrievedSource] = field(default_factory=list)
     graph_paths: list[GraphPath] = field(default_factory=list)
+    visual_pages: list[VisualPageRef] = field(default_factory=list)
 
 
 @dataclass
@@ -187,14 +189,18 @@ async def stream_assistant_response(ctx: AssistantStreamContext) -> AsyncIterato
             frame = _format_stream_event(ctx, state, event)
             if frame is not None:
                 yield frame
-                if isinstance(event, StreamMetaEvent) and (ctx.sources or ctx.graph_paths):
-                    yield format_sse(
-                        "sources",
-                        {
-                            "sources": [source.to_public_dict() for source in ctx.sources],
-                            "graph_paths": [path.to_public_dict() for path in ctx.graph_paths],
-                        },
-                    )
+                if isinstance(event, StreamMetaEvent) and (
+                    ctx.sources or ctx.graph_paths or ctx.visual_pages
+                ):
+                    sources_payload: dict[str, Any] = {
+                        "sources": [source.to_public_dict() for source in ctx.sources],
+                        "graph_paths": [path.to_public_dict() for path in ctx.graph_paths],
+                    }
+                    if ctx.visual_pages:
+                        sources_payload["visual_pages"] = [
+                            vp.to_public_dict() for vp in ctx.visual_pages
+                        ]
+                    yield format_sse("sources", sources_payload)
 
         await _persist_assistant_message(ctx, state)
 

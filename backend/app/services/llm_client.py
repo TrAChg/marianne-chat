@@ -32,6 +32,7 @@ class ChatAttachment:
     data: bytes | None = None
     extracted_text: str | None = None
     indexed_in_rag: bool = False
+    is_visual_page: bool = False
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,13 @@ def _append_attachment_parts(
     att: ChatAttachment,
     supports_multimodal: bool,
 ) -> None:
+    if att.is_visual_page:
+        if supports_multimodal and att.data:
+            parts.append(
+                types.Part.from_text(text=f"[Page visuelle extraite du PDF : {att.filename}]")
+            )
+            parts.append(types.Part.from_bytes(data=att.data, mime_type=att.mime_type))
+        return
     if att.indexed_in_rag:
         parts.append(
             types.Part.from_text(text=f"[Document indexé pour recherche RAG: {att.filename}]")
