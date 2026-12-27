@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -9,6 +10,7 @@ from app.db.models import Attachment
 from app.services.query_intent import is_chitchat_or_meta_query, is_global_overview_query
 from app.services.rag_embeddings import EmbeddingService
 from app.services.rag_indexing import index_attachment
+from tests.conftest import FakeChunk, parse_sse_events
 
 
 def _make_settings(tmp_path: Path) -> Settings:
@@ -177,3 +179,100 @@ async def test_prepare_rag_context_skips_chitchat_and_retrieves_real_queries(
             assert "LEGB" in prompt_real
     finally:
         await db_manager.dispose()
+
+
+@pytest.mark.asyncio
+async def test_chitchat_turn_keeps_indexed_attachments_omitted_on_stream_and_regenerate(
+    make_client: Any,
+) -> None:
+    recorded_user_texts: list[str] = []
+
+    async def handler(_model: str, contents: Any, config: Any):
+        sys_prompt = config.system_instruction if config else ""
+        if "3 to 6 word title" in sys_prompt:
+            yield FakeChunk("Python Scopes")
+            return
+        all_text = "\n".join(
+            part.text
+            for content in contents
+            for part in (content.parts or [])
+            if getattr(part, "text", None)
+        )
+        recorded_user_texts.append(all_text)
+        yield FakeChunk("De rien !")
+
+    client, _ = await make_client(stream_handler=handler)
+    headers = {"X-Client-ID": "visitor-chitchat-omit-01"}
+    doc_body = (
+        "Chapter 17: Scopes and LEGB.\n"
+        "UNIQUE_BOOK_SENTINEL_99421 explains Local, Enclosing, Global, and Built-in scopes.\n"
+    )
+
+    async with client:
+        uploaded = (
+            await client.post(
+                "/api/files/upload",
+                files={"file": ("python_scopes.txt", doc_body.encode(), "text/plain")},
+                headers=headers,
+            )
+        ).json()
+        assert uploaded["chunk_count"] >= 1
+
+        conv_id = (await client.post("/api/conversations", headers=headers)).json()["id"]
+
+        turn1 = await client.post(
+            f"/api/conversations/{conv_id}/messages/stream",
+            json={
+                "content": "What is LEGB?",
+                "attachment_ids": [uploaded["id"]],
+                "retrieval_mode": "graphrag",
+            },
+            headers=headers,
+        )
+        assert turn1.status_code == 200
+        assert "[Document indexé pour recherche RAG: python_scopes.txt]" in recorded_user_texts[-1]
+        assert "UNIQUE_BOOK_SENTINEL_99421" not in recorded_user_texts[-1]
+
+        turn2 = await client.post(
+            f"/api/conversations/{conv_id}/messages/stream",
+            json={
+                "content": "merci beaucoup !",
+                "retrieval_mode": "graphrag",
+            },
+            headers=headers,
+        )
+        assert turn2.status_code == 200
+        turn2_events = parse_sse_events(turn2.text)
+        assert not any(name == "sources" for name, _ in turn2_events)
+        assert "[Document indexé pour recherche RAG: python_scopes.txt]" in recorded_user_texts[-1]
+        assert "UNIQUE_BOOK_SENTINEL_99421" not in recorded_user_texts[-1]
+
+        detail = (await client.get(f"/api/conversations/{conv_id}", headers=headers)).json()
+        assistant_id = detail["messages"][-1]["id"]
+
+        regen_rag = await client.post(
+            f"/api/conversations/{conv_id}/messages/{assistant_id}/regenerate",
+            json={"retrieval_mode": "graphrag"},
+            headers=headers,
+        )
+        assert regen_rag.status_code == 200
+        regen_events = parse_sse_events(regen_rag.text)
+        assert not any(name == "sources" for name, _ in regen_events)
+        assert "[Document indexé pour recherche RAG: python_scopes.txt]" in recorded_user_texts[-1]
+        assert "UNIQUE_BOOK_SENTINEL_99421" not in recorded_user_texts[-1]
+
+        detail_after_regen = (
+            await client.get(f"/api/conversations/{conv_id}", headers=headers)
+        ).json()
+        assistant_id_2 = detail_after_regen["messages"][-1]["id"]
+
+        regen_off = await client.post(
+            f"/api/conversations/{conv_id}/messages/{assistant_id_2}/regenerate",
+            json={"retrieval_mode": "off"},
+            headers=headers,
+        )
+        assert regen_off.status_code == 200
+        assert "UNIQUE_BOOK_SENTINEL_99421" in recorded_user_texts[-1]
+        assert (
+            "[Document indexé pour recherche RAG: python_scopes.txt]" not in recorded_user_texts[-1]
+        )

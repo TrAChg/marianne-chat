@@ -179,6 +179,19 @@ def _resolve_retrieval_mode(
     return "rag" if use_rag else "off"
 
 
+def _omitted_attachment_ids(
+    messages: list[Message],
+    sources: list[RetrievedSource],
+    *,
+    retrieval_mode: RetrievalMode,
+    query: str,
+) -> set[str]:
+    omitted = {source.attachment_id for source in sources}
+    if retrieval_mode != "off" and is_chitchat_or_meta_query(query):
+        omitted.update(att.id for msg in messages for att in msg.attachments if att.chunk_count > 0)
+    return omitted
+
+
 async def _prepare_rag_context(
     db: AsyncSession,
     embedding_service: EmbeddingService,
@@ -280,6 +293,7 @@ async def stream_message(
     base_system_prompt = resolve_system_prompt(
         refreshed_conv.persona_id, refreshed_conv.system_prompt
     )
+    retrieval_mode = _resolve_retrieval_mode(payload.retrieval_mode, payload.use_rag)
     effective_system_prompt, sources, graph_paths = await _prepare_rag_context(
         db,
         embedding_service,
@@ -288,14 +302,19 @@ async def stream_message(
             conversation_id=conversation_id,
             query=content,
             base_system_prompt=base_system_prompt,
-            retrieval_mode=_resolve_retrieval_mode(payload.retrieval_mode, payload.use_rag),
+            retrieval_mode=retrieval_mode,
             top_k=settings.RAG_TOP_K,
         ),
     )
     chat_history = await build_chat_messages(
         refreshed_conv.messages,
         file_processor,
-        omitted_attachment_ids={source.attachment_id for source in sources},
+        omitted_attachment_ids=_omitted_attachment_ids(
+            refreshed_conv.messages,
+            sources,
+            retrieval_mode=retrieval_mode,
+            query=content,
+        ),
     )
     chat_history, visual_pages = await prepare_visual_grounding(
         db,
@@ -408,7 +427,12 @@ async def regenerate_message(
     chat_history = await build_chat_messages(
         refreshed_conv.messages,
         file_processor,
-        omitted_attachment_ids={source.attachment_id for source in sources},
+        omitted_attachment_ids=_omitted_attachment_ids(
+            refreshed_conv.messages,
+            sources,
+            retrieval_mode=retrieval_mode,
+            query=preceding_user.content,
+        ),
     )
     chat_history, visual_pages = await prepare_visual_grounding(
         db,
