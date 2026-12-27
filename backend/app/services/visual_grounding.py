@@ -18,7 +18,17 @@ from app.services.rag_context import RetrievedSource, normalize_search_text
 logger = logging.getLogger(__name__)
 
 MAX_VISUAL_PAGE_BYTES = 350_000
+MAX_VISUAL_PAGE_DIM = 1600
+VISUAL_RENDER_DPI = 120
 MIN_DRAWINGS_FOR_VISUAL = 15
+_RETRIEVAL_TIER: dict[str, int] = {
+    "hybrid": 0,
+    "dense": 0,
+    "bm25": 0,
+    "global_overview": 0,
+    "neighbor": 1,
+    "graph_bridge": 2,
+}
 _VISUAL_TERMS = (
     "image",
     "figure",
@@ -87,21 +97,33 @@ def _encode_pixmap_jpeg(pix: pymupdf.Pixmap) -> bytes:
     return data
 
 
+def _render_page_pixmap(page: pymupdf.Page) -> pymupdf.Pixmap | None:
+    rect = page.rect
+    if rect.width <= 0 or rect.height <= 0:
+        return None
+    max_side = max(rect.width, rect.height, 1.0)
+    scale = min(VISUAL_RENDER_DPI / 72.0, MAX_VISUAL_PAGE_DIM / max_side)
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+    if pix.width <= 0 or pix.height <= 0:
+        return None
+    return pix
+
+
 def _render_candidate_pages_sync(
     raw_pdf: bytes,
     attachment_id: str,
     filename: str,
-    page_numbers: list[int],
+    ranked_pages: list[tuple[int, int]],
     *,
     visual_requested: bool,
     remaining_slots: int,
-) -> list[VisualPageImage]:
+) -> list[tuple[int, VisualPageImage]]:
     if remaining_slots <= 0 or not raw_pdf:
         return []
-    rendered: list[VisualPageImage] = []
+    rendered: list[tuple[int, VisualPageImage]] = []
     try:
         with pymupdf.open(stream=raw_pdf, filetype="pdf") as doc:
-            for page_number in page_numbers:
+            for rank, page_number in ranked_pages:
                 if len(rendered) >= remaining_slots:
                     break
                 page_idx = page_number - 1
@@ -114,19 +136,24 @@ def _render_candidate_pages_sync(
                 )
                 if not has_visuals and not visual_requested:
                     continue
-                pix = page.get_pixmap(dpi=120, alpha=False)
+                pix = _render_page_pixmap(page)
+                if pix is None:
+                    continue
                 jpeg_bytes = _encode_pixmap_jpeg(pix)
                 reason = "has_visuals" if has_visuals else "visual_query"
                 rendered.append(
-                    VisualPageImage(
-                        ref=VisualPageRef(
-                            attachment_id=attachment_id,
-                            filename=filename,
-                            page_number=page_number,
-                            reason=reason,
+                    (
+                        rank,
+                        VisualPageImage(
+                            ref=VisualPageRef(
+                                attachment_id=attachment_id,
+                                filename=filename,
+                                page_number=page_number,
+                                reason=reason,
+                            ),
+                            mime_type="image/jpeg",
+                            data=jpeg_bytes,
                         ),
-                        mime_type="image/jpeg",
-                        data=jpeg_bytes,
                     )
                 )
     except Exception as exc:
@@ -135,7 +162,10 @@ def _render_candidate_pages_sync(
 
 
 def _collect_candidate_pages(sources: list[RetrievedSource]) -> list[tuple[str, int]]:
-    ranked = sorted(sources, key=lambda s: (-s.score, s.index))
+    ranked = sorted(
+        sources,
+        key=lambda s: (_RETRIEVAL_TIER.get(s.retrieval_mode, 1), -s.score, s.index),
+    )
     seen: set[tuple[str, int]] = set()
     candidates: list[tuple[str, int]] = []
     for source in ranked:
@@ -146,6 +176,22 @@ def _collect_candidate_pages(sources: list[RetrievedSource]) -> list[tuple[str, 
             seen.add(key)
             candidates.append(key)
     return candidates
+
+
+def _group_pdf_candidates(
+    candidates: list[tuple[str, int]],
+    pdf_by_id: dict[str, Attachment],
+) -> tuple[list[str], dict[str, list[tuple[int, int]]]]:
+    pages_by_att: dict[str, list[tuple[int, int]]] = {}
+    ordered_att_ids: list[str] = []
+    for rank, (att_id, page_num) in enumerate(candidates):
+        if att_id not in pdf_by_id:
+            continue
+        if att_id not in pages_by_att:
+            ordered_att_ids.append(att_id)
+            pages_by_att[att_id] = []
+        pages_by_att[att_id].append((rank, page_num))
+    return ordered_att_ids, pages_by_att
 
 
 async def select_and_render_visual_pages(
@@ -173,36 +219,33 @@ async def select_and_render_visual_pages(
     if not pdf_by_id:
         return []
 
-    pages_by_att: dict[str, list[int]] = {}
-    ordered_att_ids: list[str] = []
-    for att_id, page_num in candidates:
-        if att_id not in pdf_by_id:
-            continue
-        if att_id not in pages_by_att:
-            ordered_att_ids.append(att_id)
-            pages_by_att[att_id] = []
-        pages_by_att[att_id].append(page_num)
-
+    ordered_att_ids, pages_by_att = _group_pdf_candidates(candidates, pdf_by_id)
     visual_requested = is_visual_query(query)
-    results: list[VisualPageImage] = []
+    selected: list[tuple[int, VisualPageImage]] = []
     for att_id in ordered_att_ids:
-        if len(results) >= max_pages:
+        att_pages = pages_by_att[att_id]
+        cutoff = selected[max_pages - 1][0] if len(selected) >= max_pages else None
+        if cutoff is not None and att_pages[0][0] >= cutoff:
             break
-        att = pdf_by_id[att_id]
-        raw_pdf = await file_processor.read_bytes(att.storage_path)
+        eligible = [item for item in att_pages if cutoff is None or item[0] < cutoff]
+        locked_better = sum(1 for rank, _ in selected if rank < eligible[0][0])
+        raw_pdf = await file_processor.read_bytes(pdf_by_id[att_id].storage_path)
         if not raw_pdf:
             continue
         rendered = await asyncio.to_thread(
             _render_candidate_pages_sync,
             raw_pdf,
-            att.id,
-            att.filename,
-            pages_by_att[att_id],
+            att_id,
+            pdf_by_id[att_id].filename,
+            eligible,
             visual_requested=visual_requested,
-            remaining_slots=max_pages - len(results),
+            remaining_slots=max_pages - locked_better,
         )
-        results.extend(rendered)
-    return results
+        if rendered:
+            selected.extend(rendered)
+            selected.sort(key=lambda item: item[0])
+            selected = selected[:max_pages]
+    return [img for _, img in selected]
 
 
 async def prepare_visual_grounding(

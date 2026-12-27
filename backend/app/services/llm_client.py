@@ -11,7 +11,7 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
-from app.core.config import MODEL_CATALOG, Settings
+from app.core.config import MODEL_CATALOG, Settings, model_supports_multimodal
 from app.services.llm_errors import (
     LLMError,
     LLMUnavailableError,
@@ -124,7 +124,7 @@ def _build_model_contents(
     system_prompt: str,
 ) -> tuple[list[types.Content], str | None]:
     spec = MODEL_CATALOG.get(model_id)
-    supports_multimodal = spec.supports_multimodal if spec else True
+    supports_multimodal = model_supports_multimodal(model_id)
     supports_system_instruction = spec.supports_system_instruction if spec else True
 
     contents: list[types.Content] = []

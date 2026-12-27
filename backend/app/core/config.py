@@ -93,6 +93,11 @@ FLAGSHIP_MODEL_IDS: tuple[str, ...] = (
 )
 
 
+def model_supports_multimodal(model_id: str) -> bool:
+    spec = MODEL_CATALOG.get(model_id)
+    return spec.supports_multimodal if spec else True
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -11,6 +11,8 @@ import pymupdf
 from fastapi import HTTPException, UploadFile, status
 from PIL import Image, UnidentifiedImageError
 
+from app.services.rag_chunker import update_code_fence
+
 IMAGE_MIME_TYPES: dict[str, str] = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
@@ -47,7 +49,6 @@ MAX_EXTRACTED_TEXT_CHARS = 5_000_000
 MAX_OUTLINE_ENTRIES = 250
 
 _PAGE_MARKER_RE = re.compile(r"^\[Page\s+(\d+)\]$")
-_CODE_FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 _MD_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
 _PART_HEADING_RE = re.compile(r"^(?:Part|PART|Partie)\s+(?:[IVXLCDM]+|\d+)\b(?:\s*[:.\-–—]\s*.*)?$")
 _CHAPTER_HEADING_RE = re.compile(
@@ -140,28 +141,6 @@ def _normalize_outline_entries(
     return json.dumps(entries, ensure_ascii=False)
 
 
-def _update_code_fence(
-    stripped: str,
-    fence: tuple[str, int] | None,
-) -> tuple[tuple[str, int] | None, bool]:
-    match = _CODE_FENCE_RE.match(stripped)
-    if fence is None:
-        if match:
-            marker, info = match.group(1), match.group(2)
-            if marker[0] != "`" or "`" not in info:
-                return (marker[0], len(marker)), True
-        return None, False
-    fence_char, fence_len = fence
-    if (
-        match
-        and match.group(1)[0] == fence_char
-        and len(match.group(1)) >= fence_len
-        and not match.group(2).strip()
-    ):
-        return None, True
-    return fence, True
-
-
 def _match_text_heading(stripped: str, *, allow_markdown: bool) -> tuple[int, str] | None:
     if allow_markdown:
         md_match = _MD_HEADING_RE.match(stripped)
@@ -190,7 +169,7 @@ def _extract_text_outline(
         if not stripped:
             continue
         if allow_markdown:
-            fence, skip_line = _update_code_fence(stripped, fence)
+            fence, skip_line = update_code_fence(stripped, fence)
             if skip_line:
                 continue
         page_match = _PAGE_MARKER_RE.match(stripped)

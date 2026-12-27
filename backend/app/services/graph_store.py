@@ -31,6 +31,7 @@ from app.services.rag_context import (
     RetrievedSource,
     compute_source_context_budget,
     enforce_context_budget,
+    enforce_graph_paths_budget,
     format_graph_paths,
     make_excerpt,
     sort_sources_reading_order,
@@ -176,6 +177,7 @@ async def _finalize_graph_sources(
     budgeted_bridges = enforce_context_budget(
         bridge_candidates,
         max_context_chars=supplement_budget,
+        strict=True,
     )
     merged = sort_sources_reading_order([*detail_sources, *budgeted_bridges])
     return _reindex_sources(merged)
@@ -211,6 +213,7 @@ async def _retrieve_global_graph_rag(
         if macro_edges and entities
         else []
     )
+    graph_paths = enforce_graph_paths_budget(graph_paths, GRAPH_SUPPLEMENT_BUDGET_CHARS)
     bridge_sources = (
         await _fetch_bridge_sources(
             db,
@@ -302,6 +305,7 @@ async def retrieve_graph_rag(
                 max_paths=max_paths,
             ),
         )
+    graph_paths = enforce_graph_paths_budget(graph_paths, GRAPH_SUPPLEMENT_BUDGET_CHARS)
     bridge_sources = (
         await _fetch_bridge_sources(
             db,
