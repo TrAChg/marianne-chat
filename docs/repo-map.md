@@ -31,7 +31,7 @@
 - `backend/app/services/graph_traversal.py`: find_seed_entities(), find_graph_paths() <- app.services.graph_candidates, app.services.graph_loader, app.services.graph_paths, app.services.rag_context
 - `backend/app/services/llm_client.py`: ChatAttachment, ChatMessage, StreamMetaEvent, StreamTokenEvent, fallback_title_from_prompt(), LLMService <- app.core.config, app.services.llm_errors
 - `backend/app/services/llm_errors.py`: LLMError, LLMUnavailableError, format_user_friendly_llm_error()
-- `backend/app/services/query_intent.py`: is_global_overview_query() <- app.services.rag_context
+- `backend/app/services/query_intent.py`: is_global_overview_query(), is_chitchat_or_meta_query() <- app.services.rag_context
 - `backend/app/services/rag_chunker.py`: TextChunk, update_code_fence(), chunk_document_text()
 - `backend/app/services/rag_context.py`: normalize_search_text(), RetrievedSource, serialize_sources(), deserialize_message_payload(), deserialize_sources(), extract_query_tokens(), build_fts5_queries(), sanitize_fts5_query(), make_excerpt(), format_document_outline(), enforce_graph_paths_budget(), format_graph_paths(), sort_sources_reading_order(), enforce_context_budget(), compute_source_context_budget(), format_rag_context() <- app.services.graph_paths
 - `backend/app/services/rag_embeddings.py`: estimate_token_count(), build_token_safe_batches(), normalize_and_pack(), unpack_embedding(), cosine_similarity_packed(), EmbeddingService <- app.core.config

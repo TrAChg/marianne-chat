@@ -35,7 +35,7 @@ from app.services.chat_stream import (
 from app.services.file_processor import FileProcessor
 from app.services.graph_store import GraphPath, retrieve_graph_rag
 from app.services.llm_client import LLMService
-from app.services.query_intent import is_global_overview_query
+from app.services.query_intent import is_chitchat_or_meta_query, is_global_overview_query
 from app.services.rag_embeddings import EmbeddingService
 from app.services.rag_store import (
     RetrievedSource,
@@ -184,7 +184,7 @@ async def _prepare_rag_context(
     embedding_service: EmbeddingService,
     req: _RagPromptRequest,
 ) -> tuple[str, list[RetrievedSource], list[GraphPath]]:
-    if req.retrieval_mode == "off":
+    if req.retrieval_mode == "off" or is_chitchat_or_meta_query(req.query):
         return req.base_system_prompt, [], []
     if req.retrieval_mode == "graphrag":
         sources, graph_paths = await retrieve_graph_rag(
