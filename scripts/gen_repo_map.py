@@ -30,33 +30,49 @@ TS_REEXPORT_RE = re.compile(
 )
 
 
-def _resolve_python_import(module_name: str, is_init: bool, node: ast.ImportFrom) -> list[str]:
+def _is_internal_module(name: str) -> bool:
+    return name == "app" or name.startswith("app.")
+
+
+def _resolve_python_import_base(
+    module_name: str, is_init: bool, node: ast.ImportFrom
+) -> str | None:
     if node.level == 0:
-        if node.module and (node.module == "app" or node.module.startswith("app.")):
-            return [node.module]
-        return []
+        return node.module
     parts = module_name.split(".")
     pkg_parts = parts if is_init else parts[:-1]
     up = node.level - 1
     if up > len(pkg_parts):
-        return []
+        return None
     base = pkg_parts[: len(pkg_parts) - up]
-    if node.module:
-        target = ".".join([*base, *node.module.split(".")])
-        return [target] if target == "app" or target.startswith("app.") else []
-    targets: list[str] = []
+    return ".".join([*base, *node.module.split(".")]) if node.module else ".".join(base)
+
+
+def _resolve_python_import(
+    module_name: str,
+    is_init: bool,
+    node: ast.ImportFrom,
+    known_modules: set[str],
+) -> list[str]:
+    base_target = _resolve_python_import_base(module_name, is_init, node)
+    if base_target is None:
+        return []
+    targets: list[str] = [base_target] if _is_internal_module(base_target) else []
     for alias in node.names:
-        target = ".".join([*base, alias.name])
-        if target == "app" or target.startswith("app."):
-            targets.append(target)
+        if alias.name == "*":
+            continue
+        candidate = f"{base_target}.{alias.name}" if base_target else alias.name
+        if candidate in known_modules:
+            targets.append(candidate)
     return targets
 
 
-def _extract_python_file(path: Path) -> tuple[list[str], list[str]]:
-    rel = path.relative_to(BACKEND_APP.parent)
-    is_init = path.name == "__init__.py"
-    parts = list(rel.with_suffix("").parts)
-    module_name = ".".join(parts[:-1] if is_init else parts)
+def _extract_python_file(
+    path: Path,
+    module_name: str,
+    is_init: bool,
+    known_modules: set[str],
+) -> tuple[list[str], list[str]]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
     symbols: list[str] = []
@@ -68,11 +84,12 @@ def _extract_python_file(path: Path) -> tuple[list[str], list[str]]:
                 symbols.append(f"{node.name}{suffix}")
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "app" or alias.name.startswith("app."):
+                if _is_internal_module(alias.name):
                     imports.add(alias.name)
         elif isinstance(node, ast.ImportFrom):
-            imports.update(_resolve_python_import(module_name, is_init, node))
+            imports.update(_resolve_python_import(module_name, is_init, node, known_modules))
 
+    imports.discard(module_name)
     return symbols, sorted(imports)
 
 
@@ -121,12 +138,21 @@ def _format_entries(entries: list[tuple[str, list[str], list[str]]]) -> list[str
 
 
 def generate_repo_map() -> str:
-    py_entries: list[tuple[str, list[str], list[str]]] = []
+    py_files: list[tuple[Path, str, bool]] = []
     for path in sorted(BACKEND_APP.rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
-        symbols, imports = _extract_python_file(path)
-        if path.name == "__init__.py" and not symbols and not imports:
+        rel = path.relative_to(BACKEND_APP.parent)
+        is_init = path.name == "__init__.py"
+        parts = list(rel.with_suffix("").parts)
+        module_name = ".".join(parts[:-1] if is_init else parts)
+        py_files.append((path, module_name, is_init))
+
+    known_modules = {module_name for _, module_name, _ in py_files}
+    py_entries: list[tuple[str, list[str], list[str]]] = []
+    for path, module_name, is_init in py_files:
+        symbols, imports = _extract_python_file(path, module_name, is_init, known_modules)
+        if is_init and not symbols and not imports:
             continue
         py_entries.append((path.relative_to(ROOT).as_posix(), symbols, imports))
 

@@ -154,7 +154,7 @@ make test
 
 # Or individually:
 python3 scripts/gen_repo_map.py --check
-cd backend && uv run --extra dev --frozen ruff format --check . && uv run --extra dev --frozen ruff check app tests ../scripts && uv run --extra dev --frozen mypy app && uv run --extra dev --frozen lint-imports && uv run --extra dev --frozen pytest -v
+cd backend && uv run --extra dev --frozen ruff format --check . ../scripts && uv run --extra dev --frozen ruff check . ../scripts && uv run --extra dev --frozen mypy app && uv run --extra dev --frozen lint-imports && uv run --extra dev --frozen pytest -v
 cd frontend && npm run typecheck && npm run lint && npm run test && npm run build
 npx --yes aislop@0.25.1 ci --human
 ```

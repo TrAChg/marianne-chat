@@ -16,7 +16,7 @@
 - `backend/app/core/session.py`: resolve_client_id()
 - `backend/app/db/database.py`: DatabaseManager <- app.db.models
 - `backend/app/db/models.py`: utc_now(), new_uuid(), Base, Conversation, Message, Attachment, DocumentChunk, GraphEntity, GraphEdge
-- `backend/app/main.py`: SecurityHeadersMiddleware, create_app() <- app.api.routes, app.core.config, app.core.rate_limit, app.db.database, app.services.file_processor, app.services.llm_client, app.services.rag_embeddings
+- `backend/app/main.py`: SecurityHeadersMiddleware, create_app() <- app.api.routes, app.api.routes.chat, app.api.routes.conversations, app.api.routes.files, app.api.routes.knowledge, app.api.routes.meta, app.core.config, app.core.rate_limit, app.db.database, app.services.file_processor, app.services.llm_client, app.services.rag_embeddings
 - `backend/app/schemas/api.py`: HealthResponse, ModelInfoResponse, ModelsCatalogResponse, PersonaResponse, AttachmentResponse, KnowledgeDocumentResponse, RetrievedSourceResponse, GraphPathResponse, AttachmentTextResponse, MessageResponse, ConversationCreateRequest, ConversationUpdateRequest, ConversationSummaryResponse, ConversationDetailResponse, SendMessageStreamRequest, RegenerateMessageRequest
 - `backend/app/services/chat_stream.py`: AssistantStreamContext, format_sse(), build_chat_messages(), stream_assistant_response() <- app.core.config, app.db.database, app.db.models, app.services.file_processor, app.services.graph_paths, app.services.llm_client, app.services.rag_context, app.services.visual_grounding
 - `backend/app/services/file_processor.py`: ProcessedFile, sanitize_filename(), FileProcessor <- app.services.rag_chunker

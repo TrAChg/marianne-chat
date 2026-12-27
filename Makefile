@@ -28,7 +28,7 @@ test:
 
 lint:
 	python3 scripts/gen_repo_map.py --check
-	cd backend && $(UV) run --extra dev --frozen ruff format --check app tests ../scripts && $(UV) run --extra dev --frozen ruff check app tests ../scripts && $(UV) run --extra dev --frozen mypy app && $(UV) run --extra dev --frozen lint-imports
+	cd backend && $(UV) run --extra dev --frozen ruff format --check . ../scripts && $(UV) run --extra dev --frozen ruff check . ../scripts && $(UV) run --extra dev --frozen mypy app && $(UV) run --extra dev --frozen lint-imports
 	cd frontend && npm run typecheck && npm run lint
 
 repo-map:
