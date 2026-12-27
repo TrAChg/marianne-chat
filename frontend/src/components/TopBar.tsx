@@ -190,8 +190,7 @@ export function TopBar({
                 aria-hidden="true"
               />
               {RETRIEVAL_MODES.map((item) => {
-                const normalizedMode = retrievalMode === "rag" ? "graphrag" : retrievalMode;
-                const isSelected = normalizedMode === item.value;
+                const isSelected = retrievalMode === item.value;
                 return (
                   <button
                     key={item.value}
