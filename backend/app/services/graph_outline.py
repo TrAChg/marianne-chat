@@ -3,7 +3,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from app.services.graph_candidates import fold
+from app.services.graph_candidates import tokenize
 from app.services.graph_extractor import (
     GENERIC_DF_MIN_CHUNKS,
     GENERIC_DF_RATIO,
@@ -276,7 +276,7 @@ def build_outline_graph(
         rep = _find_representative_chunk(chunks, start_p, end_p)
         if rep is None:
             continue
-        canon = fold(entry.title)[:180] or f"section_{idx}"
+        canon = " ".join(tokenize(entry.title))[:180].strip() or f"section_{idx}"
         nodes.append(
             StructuralNode(
                 key=f"struct:{idx}:{canon}",

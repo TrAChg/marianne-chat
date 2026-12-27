@@ -17,13 +17,16 @@ from app.services.file_processor import (
     _extract_text_outline,
     _normalize_outline_entries,
 )
+from app.services.graph_extractor import ExtractedGraph, GraphChunk
 from app.services.graph_loader import EdgeRef, EntityRef, load_entities
 from app.services.graph_macro import (
     ParentPathContext,
     attach_parent_structural_paths,
     select_macro_graph_paths,
 )
+from app.services.graph_outline import build_outline_graph
 from app.services.graph_store import retrieve_graph_rag
+from app.services.graph_traversal import find_seed_entities
 from app.services.query_intent import is_global_overview_query
 from app.services.rag_context import (
     RetrievedSource,
@@ -659,3 +662,47 @@ async def test_benchmark_scripts_persist_outline_json_and_build_macro_graph(
         report_with_toc.queries[0].rag_context_chars
         > report_without_toc.queries[0].rag_context_chars + 120
     )
+
+
+def test_outline_structural_nodes_canonicalize_punctuation_for_seed_matching() -> None:
+    outline_json = json.dumps(
+        [
+            {"level": 1, "title": "Part III: Classes & OOP", "page": 1},
+            {"level": 2, "title": "Chapter 3: Loops", "page": 2},
+            {"level": 3, "title": "Section 3.1: Résumé & Tests", "page": 3},
+            {"level": 3, "title": "---", "page": 3},
+        ]
+    )
+    chunks = [
+        GraphChunk(chunk_id="c1", page_number=1, content="Part III overview."),
+        GraphChunk(chunk_id="c2", page_number=2, content="Chapter 3 overview."),
+        GraphChunk(chunk_id="c3", page_number=3, content="Section 3.1 overview."),
+    ]
+    outline_graph = build_outline_graph(outline_json, chunks, ExtractedGraph())
+    canon_by_name = {node.name: node.canonical_name for node in outline_graph.nodes}
+    assert canon_by_name["Part III: Classes & OOP"] == "part iii classes oop"
+    assert canon_by_name["Chapter 3: Loops"] == "chapter 3 loops"
+    assert canon_by_name["Section 3.1: Résumé & Tests"] == "section 3 1 resume tests"
+    assert canon_by_name["---"] == "section_3"
+
+    entities = {
+        node.key: EntityRef(
+            id=node.key,
+            name=node.name,
+            canonical=node.canonical_name,
+            attachment_id="att-1",
+            chunk_ids=(node.chunk_id,),
+            mention_count=1,
+            entity_type=node.entity_type,
+        )
+        for node in outline_graph.nodes
+    }
+
+    oop_seeds = find_seed_entities("Explain Part III: Classes & OOP", entities, [])
+    assert [s.name for s in oop_seeds] == ["Part III: Classes & OOP"]
+
+    loop_seeds = find_seed_entities("Explain Chapter 3: Loops", entities, [])
+    assert [s.name for s in loop_seeds] == ["Chapter 3: Loops"]
+
+    sec_seeds = find_seed_entities("Explain Section 3.1: Résumé & Tests", entities, [])
+    assert sec_seeds[0].name == "Section 3.1: Résumé & Tests"
