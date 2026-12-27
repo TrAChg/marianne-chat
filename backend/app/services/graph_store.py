@@ -9,6 +9,13 @@ from app.services.graph_index import (
     index_attachment_graph,
     link_graph_to_conversation,
 )
+from app.services.graph_macro import (
+    MACRO_RELATIONS,
+    ParentPathContext,
+    attach_parent_structural_paths,
+    load_relation_edges,
+    select_macro_graph_paths,
+)
 from app.services.graph_paths import GraphPath
 from app.services.graph_traversal import (
     find_graph_paths,
@@ -16,6 +23,7 @@ from app.services.graph_traversal import (
     load_entities,
     load_two_hop_edges,
 )
+from app.services.query_intent import is_global_overview_query
 from app.services.rag_context import (
     RetrievedSource,
     compute_source_context_budget,
@@ -24,7 +32,7 @@ from app.services.rag_context import (
     sort_sources_reading_order,
 )
 from app.services.rag_embeddings import EmbeddingService
-from app.services.rag_store import expand_neighbor_chunks, retrieve_hybrid
+from app.services.rag_store import expand_neighbor_chunks, retrieve_global_overview, retrieve_hybrid
 
 DEFAULT_MAX_BRIDGE_CHUNKS = 5
 DEFAULT_MAX_GRAPH_PATHS = 16
@@ -118,6 +126,7 @@ class _FinalizeGraphRequest:
     graph_paths: list[GraphPath]
     query: str
     expand_neighbors: bool
+    document_outline: str = ""
 
 
 async def _finalize_graph_sources(
@@ -129,7 +138,9 @@ async def _finalize_graph_sources(
         *req.baseline_sources,
         *(source for source in req.bridge_sources if source.chunk_id not in seen_ids),
     ]
-    source_budget = compute_source_context_budget(req.graph_paths)
+    source_budget = compute_source_context_budget(
+        req.graph_paths, document_outline=req.document_outline
+    )
     if req.expand_neighbors:
         return await expand_neighbor_chunks(
             db,
@@ -140,6 +151,63 @@ async def _finalize_graph_sources(
         )
     budgeted = enforce_context_budget(prioritized, max_context_chars=source_budget)
     return _reindex_sources(sort_sources_reading_order(budgeted))
+
+
+@dataclass(frozen=True)
+class _GlobalGraphRequest:
+    client_id: str
+    conversation_id: str | None
+    query: str
+    top_k: int
+    max_bridge_chunks: int
+    max_paths: int
+
+
+async def _retrieve_global_graph_rag(
+    db: AsyncSession,
+    req: _GlobalGraphRequest,
+) -> tuple[list[RetrievedSource], list[GraphPath]]:
+    baseline_sources, document_outline = await retrieve_global_overview(
+        db, client_id=req.client_id, conversation_id=req.conversation_id, top_k=req.top_k
+    )
+    filenames = await _load_scoped_attachments(db, req.client_id, req.conversation_id)
+    allowed_ids = list(filenames)
+    entities = await load_entities(db, req.client_id, allowed_ids) if allowed_ids else {}
+    macro_edges = (
+        await load_relation_edges(db, req.client_id, allowed_ids, MACRO_RELATIONS)
+        if allowed_ids
+        else []
+    )
+    graph_paths = (
+        select_macro_graph_paths(macro_edges, entities, filenames, req.max_paths)
+        if macro_edges and entities
+        else []
+    )
+    bridge_sources = (
+        await _fetch_bridge_sources(
+            db,
+            req.client_id,
+            graph_paths,
+            {source.chunk_id for source in baseline_sources},
+            filenames,
+            req.max_bridge_chunks,
+        )
+        if graph_paths
+        else []
+    )
+    merged = await _finalize_graph_sources(
+        db,
+        _FinalizeGraphRequest(
+            client_id=req.client_id,
+            baseline_sources=baseline_sources,
+            bridge_sources=bridge_sources,
+            graph_paths=graph_paths,
+            query=req.query,
+            expand_neighbors=False,
+            document_outline=document_outline,
+        ),
+    )
+    return merged, graph_paths
 
 
 async def retrieve_graph_rag(
@@ -156,6 +224,19 @@ async def retrieve_graph_rag(
 ) -> tuple[list[RetrievedSource], list[GraphPath]]:
     if not query.strip() or top_k <= 0:
         return [], []
+
+    if is_global_overview_query(query):
+        return await _retrieve_global_graph_rag(
+            db,
+            _GlobalGraphRequest(
+                client_id=client_id,
+                conversation_id=conversation_id,
+                query=query,
+                top_k=top_k,
+                max_bridge_chunks=max_bridge_chunks,
+                max_paths=max_paths,
+            ),
+        )
 
     baseline_sources = await retrieve_hybrid(
         db,
@@ -179,6 +260,18 @@ async def retrieve_graph_rag(
     graph_paths = (
         find_graph_paths(seed_ids, edges, entities, filenames, max_paths=max_paths) if edges else []
     )
+    if entities and baseline_sources:
+        graph_paths = await attach_parent_structural_paths(
+            db,
+            ParentPathContext(
+                client_id=client_id,
+                entities=entities,
+                filenames=filenames,
+                baseline_sources=baseline_sources,
+                graph_paths=graph_paths,
+                max_paths=max_paths,
+            ),
+        )
     bridge_sources = (
         await _fetch_bridge_sources(
             db,

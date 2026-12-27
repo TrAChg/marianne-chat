@@ -39,6 +39,12 @@ _SQLITE_COLUMN_MIGRATIONS: tuple[tuple[str, str, str, str | None], ...] = (
         None,
     ),
     (
+        "attachments",
+        "outline_json",
+        "ALTER TABLE attachments ADD COLUMN outline_json TEXT",
+        None,
+    ),
+    (
         "messages",
         "sources_json",
         "ALTER TABLE messages ADD COLUMN sources_json TEXT",

@@ -15,6 +15,8 @@ const RELATION_LABELS: Record<string, string> = {
   references: "cite",
   causes: "provoque",
   contains: "contient",
+  builds_on: "s'appuie sur",
+  connects_to: "relie à",
   implements: "implémente",
 };
 

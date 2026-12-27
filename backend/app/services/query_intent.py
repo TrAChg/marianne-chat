@@ -1,0 +1,157 @@
+import re
+
+from app.services.rag_context import normalize_search_text
+
+_STRONG_GLOBAL_PHRASES: tuple[str, ...] = (
+    "table of contents",
+    "table des matieres",
+    "main sections",
+    "main topics",
+    "main chapters",
+    "big picture",
+    "whole book",
+    "all chapters",
+    "every chapter",
+    "muc luc",
+    "muc chinh",
+    "cac chuong",
+    "noi dung chinh",
+    "buc tranh",
+    "toan bo sach",
+    "grandes parties",
+    "chapitres principaux",
+    "vue d ensemble",
+    "tous les chapitres",
+    "plan du livre",
+    "plan du document",
+    "sommaire",
+)
+
+_GLOBAL_VERBS: tuple[str, ...] = (
+    "summarize",
+    "summarise",
+    "summary",
+    "overview",
+    "outline",
+    "tom tat",
+    "tong quan",
+    "cau truc",
+    "khai quat",
+    "resume",
+    "resumer",
+    "synthese",
+)
+
+_BOOK_SCOPE_MARKERS: tuple[str, ...] = (
+    "this book",
+    "the book",
+    "this document",
+    "the document",
+    "entire",
+    "quyen sach",
+    "cuon sach",
+    "sach nay",
+    "tai lieu nay",
+    "duoi cac muc",
+    "ce livre",
+    "ce document",
+    "ouvrage",
+)
+
+_BARE_QUERY_FILLERS: frozenset[str] = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "it",
+        "this",
+        "all",
+        "please",
+        "pls",
+        "me",
+        "us",
+        "give",
+        "provide",
+        "write",
+        "make",
+        "create",
+        "can",
+        "you",
+        "could",
+        "un",
+        "une",
+        "le",
+        "la",
+        "les",
+        "ce",
+        "ca",
+        "tout",
+        "moi",
+        "nous",
+        "stp",
+        "svp",
+        "merci",
+        "fais",
+        "faire",
+        "donne",
+        "donner",
+        "peux",
+        "tu",
+        "vous",
+        "hay",
+        "giup",
+        "toi",
+        "minh",
+        "cho",
+        "di",
+        "nhe",
+        "nao",
+        "nay",
+        "lai",
+        "ho",
+    }
+)
+
+_WORD_RE = re.compile(r"[a-z0-9]+")
+_ROMAN_NUMERAL = r"(?:x{1,3}(?:ix|iv|v?i{0,3})|ix|iv|vi{0,3}|i{1,3})"
+_LOCAL_SCOPE_RE = re.compile(
+    r"\b(?:chapter|chapitre|chap|ch|chuong|part|partie|phan|section|subsection|muc|"
+    rf"appendix|annexe)\s+(?:(?:no|n|so)\s+)?(?:\d+|{_ROMAN_NUMERAL})\b"
+    r"|\b(?:chapters|chapitres|parts|parties|sections|subsections|pages?|trang|p)\s+\d+\b"
+    r"|\b(?:this|ce|cet|cette)\s+"
+    r"(?:chapter|chapitre|part|partie|section|subsection|page|appendix|annexe)\b"
+    r"|\b(?:chuong|phan|muc|trang)\s+nay\b"
+)
+
+
+def _normalize_intent_text(query: str) -> str:
+    folded = normalize_search_text(query).replace("đ", "d")
+    return " ".join(_WORD_RE.findall(folded))
+
+
+def _is_bare_global_verb_query(normalized: str, matched_verbs: list[str]) -> bool:
+    padded = f" {normalized} "
+    for verb in matched_verbs:
+        needle = f" {verb} "
+        while needle in padded:
+            padded = padded.replace(needle, " ")
+    return all(tok in _BARE_QUERY_FILLERS for tok in padded.split())
+
+
+def is_global_overview_query(query: str) -> bool:
+    normalized = _normalize_intent_text(query)
+    if not normalized or _LOCAL_SCOPE_RE.search(normalized):
+        return False
+
+    padded = f" {normalized} "
+    if any(f" {phrase} " in padded for phrase in _STRONG_GLOBAL_PHRASES):
+        return True
+
+    matched_verbs = [verb for verb in _GLOBAL_VERBS if f" {verb} " in padded]
+    if not matched_verbs:
+        return False
+
+    if any(f" {marker} " in padded for marker in _BOOK_SCOPE_MARKERS):
+        return True
+
+    return _is_bare_global_verb_query(normalized, matched_verbs)

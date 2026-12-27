@@ -21,6 +21,7 @@ class EntityRef:
     attachment_id: str
     chunk_ids: tuple[str, ...]
     mention_count: int
+    entity_type: str = "entity"
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,7 @@ async def load_entities(
             attachment_id=row.attachment_id,
             chunk_ids=_parse_chunk_ids(row.chunk_ids_json),
             mention_count=row.mention_count,
+            entity_type=row.entity_type,
         )
         for row in rows
     }

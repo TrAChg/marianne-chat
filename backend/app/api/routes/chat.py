@@ -35,11 +35,13 @@ from app.services.chat_stream import (
 from app.services.file_processor import FileProcessor
 from app.services.graph_store import GraphPath, retrieve_graph_rag
 from app.services.llm_client import LLMService
+from app.services.query_intent import is_global_overview_query
 from app.services.rag_embeddings import EmbeddingService
 from app.services.rag_store import (
     RetrievedSource,
     format_rag_context,
     link_attachment_chunks_to_conversation,
+    load_scoped_document_outline,
     retrieve_hybrid,
 )
 
@@ -204,9 +206,14 @@ async def _prepare_rag_context(
             expand_neighbors=True,
         )
         graph_paths = []
-    if not sources and not graph_paths:
+    document_outline = (
+        await load_scoped_document_outline(db, req.client_id, req.conversation_id)
+        if is_global_overview_query(req.query)
+        else ""
+    )
+    if not sources and not graph_paths and not document_outline:
         return req.base_system_prompt, [], []
-    rag_block = format_rag_context(sources, graph_paths)
+    rag_block = format_rag_context(sources, graph_paths, document_outline=document_outline)
     combined = f"{req.base_system_prompt}\n\n{rag_block}" if req.base_system_prompt else rag_block
     return combined, sources, graph_paths
 

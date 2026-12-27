@@ -759,7 +759,7 @@ async def test_unretrieved_chat_attachment_retains_payload_when_kb_sources_match
         res = await client.post(
             f"/api/conversations/{conv_id}/messages/stream",
             json={
-                "content": "Résume ce document",
+                "content": "Explique l'architecture de Marianne Chat",
                 "attachment_ids": [facture["id"]],
                 "use_rag": True,
             },
@@ -1060,7 +1060,7 @@ async def test_large_multipage_textbook_indexed_past_page_62_without_truncation(
     filler_lines = [
         "Ce paragraphe presente des rappels mathematiques generaux sur l'analyse de donnees, "
         "les espaces vectoriels euclidiens et les matrices de covariance empiriques."
-    ] * 12
+    ] * 15
     filler = "\n".join(filler_lines)
 
     page_texts: list[str] = []
