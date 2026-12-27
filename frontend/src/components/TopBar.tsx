@@ -13,13 +13,8 @@ import type { Theme } from "../lib/theme";
 import type { FallbackNotice, ModelsCatalog, Persona, RetrievalMode } from "../types/chat";
 
 const RETRIEVAL_MODES: ReadonlyArray<{ value: RetrievalMode; label: string; title: string }> = [
-  { value: "off", label: "Sans RAG", title: "Recherche documentaire désactivée" },
-  { value: "rag", label: "RAG", title: "Recherche documentaire hybride (BM25 + vecteurs)" },
-  {
-    value: "graphrag",
-    label: "GraphRAG",
-    title: "Recherche hybride enrichie par graphe de connaissances (1-2 sauts)",
-  },
+  { value: "off", label: "Sans RAG", title: "Recherche documentaire désactivée (envoi direct du document)" },
+  { value: "graphrag", label: "RAG + Graph", title: "Recherche hybride complète + graphe de relations + vision PDF" },
 ];
 
 interface TopBarProps {
@@ -65,7 +60,7 @@ export function TopBar({
   onPrint,
   theme = "light",
   onToggleTheme,
-  retrievalMode = "rag",
+  retrievalMode = "graphrag",
   knowledgeDocCount = 0,
   onSelectRetrievalMode,
 }: TopBarProps) {
@@ -195,7 +190,8 @@ export function TopBar({
                 aria-hidden="true"
               />
               {RETRIEVAL_MODES.map((item) => {
-                const isSelected = retrievalMode === item.value;
+                const normalizedMode = retrievalMode === "rag" ? "graphrag" : retrievalMode;
+                const isSelected = normalizedMode === item.value;
                 return (
                   <button
                     key={item.value}

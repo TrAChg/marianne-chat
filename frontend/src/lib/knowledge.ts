@@ -36,7 +36,7 @@ export function resolveSourcesRetrievalLabel(
     graphPaths.length > 0 ||
     sources.some((source) => source.retrieval_mode === "graph_bridge")
   ) {
-    return "GraphRAG";
+    return "RAG + Graph";
   }
   const usesDense = sources.some(
     (source) => source.retrieval_mode === "hybrid" || source.retrieval_mode === "dense"

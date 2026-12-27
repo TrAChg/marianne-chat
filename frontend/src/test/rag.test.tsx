@@ -269,15 +269,15 @@ describe("Hybrid RAG Knowledge Base, toggle, and clickable source citations", ()
     const modeGroup = await screen.findByRole("radiogroup", {
       name: /Mode de recherche documentaire/i,
     });
-    const ragRadio = screen.getByRole("radio", { name: "RAG" });
+    const ragGraphRadio = screen.getByRole("radio", { name: "RAG + Graph" });
     const offRadio = screen.getByRole("radio", { name: "Sans RAG" });
-    expect(ragRadio).toHaveAttribute("aria-checked", "true");
+    expect(ragGraphRadio).toHaveAttribute("aria-checked", "true");
     await waitFor(() => expect(modeGroup).toHaveTextContent("(1)"));
 
     await user.type(screen.getByLabelText("Message à envoyer"), "Comment fonctionne le RAG ?{Enter}");
     expect(await screen.findByText(/Le repli multi-modèles gère les erreurs 429/)).toBeInTheDocument();
     expect(sentPayloads[0]?.use_rag).toBe(true);
-    expect(sentPayloads[0]?.retrieval_mode).toBe("rag");
+    expect(sentPayloads[0]?.retrieval_mode).toBe("graphrag");
 
     const citationOne = await screen.findByRole("button", {
       name: /\[1\].*Guide_Marianne_Chat_Demo\.md.*p\. 2/i,
@@ -377,17 +377,15 @@ describe("Hybrid RAG Knowledge Base, toggle, and clickable source citations", ()
     });
 
     render(<App />);
-    const graphRadio = await screen.findByRole("radio", { name: "GraphRAG" });
-    await user.click(graphRadio);
+    const graphRadio = await screen.findByRole("radio", { name: "RAG + Graph" });
     expect(graphRadio).toHaveAttribute("aria-checked", "true");
-    expect(window.localStorage.getItem(RETRIEVAL_MODE_STORAGE_KEY)).toBe("graphrag");
 
     await user.type(screen.getByLabelText("Message à envoyer"), "Relier FTS5 et RRF{Enter}");
     expect(await screen.findByText(/SQLite FTS5 est relié à RRF/)).toBeInTheDocument();
     expect(sentPayloads[0]?.retrieval_mode).toBe("graphrag");
     expect(sentPayloads[0]?.use_rag).toBe(true);
 
-    expect(screen.getByText("GraphRAG", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getByText("RAG + Graph", { selector: "span" })).toBeInTheDocument();
     expect(screen.getByText("Pont graphe")).toBeInTheDocument();
 
     const drawerToggle = screen.getByRole("button", { name: /Relations du graphe \(1\)/i });
@@ -633,5 +631,83 @@ describe("Hybrid RAG Knowledge Base, toggle, and clickable source citations", ()
       resolveUpload(new Response(JSON.stringify(UPLOADED_DOC), { status: 201 }));
       expect(await firstUpload).toEqual(UPLOADED_DOC);
     });
+  });
+
+  it("migrates legacy 'rag' localStorage retrieval mode to 'graphrag' and defaults to 'RAG + Graph'", () => {
+    window.localStorage.setItem(RETRIEVAL_MODE_STORAGE_KEY, "rag");
+
+    const { result } = renderHook(() => useKnowledgeBase({ isBackendReady: false }));
+    expect(result.current.retrievalMode).toBe("graphrag");
+    expect(result.current.useRag).toBe(true);
+    expect(window.localStorage.getItem(RETRIEVAL_MODE_STORAGE_KEY)).toBe("graphrag");
+  });
+
+  it("parses visual_pages from SSE sources and renders the monochrome Vision PDF badge", async () => {
+    const user = userEvent.setup();
+    const nowIso = "2026-06-15T10:30:00.000Z";
+    const visualPages = [
+      {
+        attachment_id: "kb-pdf-1",
+        filename: "Rapport_Financier.pdf",
+        page_number: 62,
+        reason: "Tableau synthétique",
+      },
+      {
+        attachment_id: "kb-pdf-1",
+        filename: "Rapport_Financier.pdf",
+        page_number: 483,
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const base = handleBaseRoutes(url);
+      if (base) return base;
+      if (url.endsWith("/api/knowledge")) {
+        return new Response(JSON.stringify([DEMO_DOC]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/conversations") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "conv-vision",
+            title: "Nouvelle conversation",
+            persona_id: "general",
+            system_prompt: null,
+            model_id: "auto",
+            created_at: nowIso,
+            updated_at: nowIso,
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith("/api/conversations/conv-vision/messages/stream")) {
+        return new Response(
+          createSseStream([
+            'event: meta\ndata: {"conversation_id":"conv-vision","user_message_id":"u-v1","assistant_message_id":"a-v1","model_used":"gemini-3.5-flash-lite","requested_model":"auto","fallback_from":null}\n\n',
+            `event: sources\ndata: ${JSON.stringify({ sources: SAMPLE_SOURCES, visual_pages: visualPages })}\n\n`,
+            'event: token\ndata: {"text":"Voici les chiffres des pages 62 et 483 [1]."}\n\n',
+            'event: done\ndata: {"conversation_id":"conv-vision","message_id":"a-v1","model_used":"gemini-3.5-flash-lite","fallback_from":null,"finish_reason":"stop"}\n\n',
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Message à envoyer"), "Analyse les tableaux{Enter}");
+    expect(await screen.findByText(/Voici les chiffres des pages 62 et 483/)).toBeInTheDocument();
+
+    const visionBadge = screen.getByText("Vision PDF · p. 62, 483");
+    expect(visionBadge).toBeInTheDocument();
+    const badgeContainer = visionBadge.closest("[title]");
+    expect(badgeContainer).toHaveAttribute(
+      "title",
+      expect.stringContaining("Rapport_Financier.pdf (p. 62 — Tableau synthétique), Rapport_Financier.pdf (p. 483)")
+    );
   });
 });

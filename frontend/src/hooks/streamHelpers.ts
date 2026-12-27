@@ -9,6 +9,7 @@ import type {
   RetrievedSource,
   StreamDonePayload,
   StreamMetaPayload,
+  VisualPageItem,
 } from "../types/chat";
 
 export function formatApiError(err: unknown, fallback: string): string {
@@ -53,7 +54,8 @@ function applySourcesToMessages(
   prev: ChatMessage[],
   assistantId: string,
   sources: RetrievedSource[],
-  graphPaths?: GraphPathItem[]
+  graphPaths?: GraphPathItem[],
+  visualPages?: VisualPageItem[]
 ): ChatMessage[] {
   return prev.map((m) =>
     m.id === assistantId
@@ -61,6 +63,7 @@ function applySourcesToMessages(
           ...m,
           sources,
           ...(graphPaths && graphPaths.length > 0 ? { graph_paths: graphPaths } : {}),
+          ...(visualPages && visualPages.length > 0 ? { visual_pages: visualPages } : {}),
         }
       : m
   );
@@ -167,10 +170,10 @@ function buildStreamHandlers(
         applyMetaToMessages(prev, prevAssistantId, prevUserId, meta)
       );
     },
-    onSources: ({ sources, graph_paths }) => {
+    onSources: ({ sources, graph_paths, visual_pages }) => {
       if (!config.isCurrentStream()) return;
       config.setMessages((prev) =>
-        applySourcesToMessages(prev, state.currentAssistantId, sources, graph_paths)
+        applySourcesToMessages(prev, state.currentAssistantId, sources, graph_paths, visual_pages)
       );
     },
     onToken: ({ text }) => {

@@ -1,37 +1,59 @@
-import { ChevronDown, ChevronRight, FileText, Network, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, FileText, Network, X } from "lucide-react";
 import { useState } from "react";
 import { resolveSourcesRetrievalLabel } from "../lib/knowledge";
-import type { GraphPathItem, RetrievedSource } from "../types/chat";
+import type { GraphPathItem, RetrievedSource, VisualPageItem } from "../types/chat";
 import { GraphVisualization } from "./GraphVisualization";
 
 interface SourceCitationsProps {
   sources: RetrievedSource[];
   graphPaths?: GraphPathItem[];
+  visualPages?: VisualPageItem[];
   onOpenSource?: (source: RetrievedSource) => void;
+}
+
+function formatVisualPagesTooltip(visualPages: VisualPageItem[]): string {
+  const details = visualPages
+    .map((vp) => `${vp.filename} (p. ${vp.page_number}${vp.reason ? ` — ${vp.reason}` : ""})`)
+    .join(", ");
+  return `Pages PDF inspectées visuellement par Gemini Multimodal : ${details}`;
 }
 
 export function SourceCitations({
   sources,
   graphPaths = [],
+  visualPages = [],
   onOpenSource,
 }: SourceCitationsProps) {
   const [selectedChunkId, setSelectedChunkId] = useState<string | null>(null);
   const [graphOpen, setGraphOpen] = useState(false);
 
-  if (sources.length === 0 && graphPaths.length === 0) return null;
+  if (sources.length === 0 && graphPaths.length === 0 && visualPages.length === 0) return null;
 
+  const hasTextOrGraph = sources.length > 0 || graphPaths.length > 0;
   const retrievalLabel = resolveSourcesRetrievalLabel(sources, graphPaths);
   const selectedSource = sources.find((source) => source.chunk_id === selectedChunkId) ?? null;
+  const visualPageNumbers = Array.from(new Set(visualPages.map((vp) => vp.page_number))).join(", ");
 
   return (
     <section aria-label="Sources citées" className="mt-3 space-y-2">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--mc-ink-muted)]">
           Sources
         </span>
-        <span className="rounded-[2px] bg-[var(--mc-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--mc-ink-muted)]">
-          {retrievalLabel}
-        </span>
+        {hasTextOrGraph && (
+          <span className="rounded-[2px] bg-[var(--mc-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--mc-ink-muted)]">
+            {retrievalLabel}
+          </span>
+        )}
+        {visualPages.length > 0 && (
+          <span
+            className="inline-flex items-center gap-1 rounded-[2px] bg-[var(--mc-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--mc-ink-muted)]"
+            title={formatVisualPagesTooltip(visualPages)}
+          >
+            <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>Vision PDF · p. {visualPageNumbers}</span>
+          </span>
+        )}
       </div>
 
       {sources.length > 0 && (
