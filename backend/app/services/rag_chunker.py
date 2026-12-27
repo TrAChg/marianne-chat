@@ -1,11 +1,16 @@
 import re
 from dataclasses import dataclass
 
-DEFAULT_CHUNK_SIZE = 1400
-DEFAULT_CHUNK_OVERLAP = 200
+DEFAULT_CHUNK_SIZE = 1600
+DEFAULT_CHUNK_OVERLAP = 240
 DEFAULT_MAX_CHUNKS = 4000
 
 _PAGE_MARKER_RE = re.compile(r"(?m)^[ \t]*\[Page\s+(\d+)\][ \t]*$")
+_CODE_FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+_CODE_HEADER_RE = re.compile(r"^[ \t]*(?:async[ \t]+def|def|class)[ \t]+\w+|^[ \t]*@\w+")
+_TOP_LEVEL_CODE_HEADER_RE = re.compile(r"^(?:async[ \t]+def|def|class)[ \t]+\w+|^@\w+")
+_REPL_LINE_RE = re.compile(r"^[ \t]*(?:>>>|\.\.\.)(?:[ \t]|$)")
+_INDENTED_LINE_RE = re.compile(r"^(?: {4}|\t)\S")
 _SPLIT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\n{2,}"), "\n\n"),
     (re.compile(r"\n(?=#{1,6}\s)"), "\n"),
@@ -44,6 +49,75 @@ def _split_into_page_sections(text: str) -> list[tuple[int | None, str]]:
     return sections
 
 
+def update_code_fence(
+    stripped: str,
+    fence: tuple[str, int] | None,
+) -> tuple[tuple[str, int] | None, bool]:
+    match = _CODE_FENCE_RE.match(stripped)
+    if fence is None:
+        if match:
+            marker, info = match.group(1), match.group(2)
+            if marker[0] != "`" or "`" not in info:
+                return (marker[0], len(marker)), True
+        return None, False
+    fence_char, fence_len = fence
+    if (
+        match
+        and match.group(1)[0] == fence_char
+        and len(match.group(1)) >= fence_len
+        and not match.group(2).strip()
+    ):
+        return None, True
+    return fence, True
+
+
+def _is_code_like_line(line: str) -> bool:
+    return bool(
+        _REPL_LINE_RE.match(line) or _CODE_HEADER_RE.match(line) or _INDENTED_LINE_RE.match(line)
+    )
+
+
+def _is_code_continuation_line(line: str) -> bool:
+    return _is_code_like_line(line) and not _TOP_LEVEL_CODE_HEADER_RE.match(line)
+
+
+def _split_paragraphs_code_aware(text: str) -> list[str]:
+    lines = text.splitlines()
+    blocks: list[str] = []
+    current: list[str] = []
+    fence: tuple[str, int] | None = None
+    in_code = False
+
+    def flush() -> None:
+        nonlocal in_code
+        if current:
+            block = "\n".join(current).strip()
+            if block:
+                blocks.append(block)
+            current.clear()
+        in_code = False
+
+    for idx, line in enumerate(lines):
+        fence, is_fence_line = update_code_fence(line.strip(), fence)
+        if is_fence_line:
+            current.append(line)
+            if fence is None:
+                in_code = False
+            continue
+        if not line.strip():
+            next_line = lines[idx + 1] if idx + 1 < len(lines) else ""
+            if in_code and next_line.strip() and _is_code_continuation_line(next_line):
+                current.append(line)
+            else:
+                flush()
+            continue
+        in_code = _is_code_like_line(line)
+        current.append(line)
+
+    flush()
+    return blocks
+
+
 def _split_oversized(
     text: str,
     max_len: int,
@@ -62,7 +136,11 @@ def _split_oversized(
         ]
 
     pattern, join_sep = _SPLIT_RULES[depth]
-    parts = [p.strip() for p in pattern.split(stripped) if p.strip()]
+    parts = (
+        _split_paragraphs_code_aware(stripped)
+        if depth == 0
+        else [p.strip() for p in pattern.split(stripped) if p.strip()]
+    )
     if len(parts) <= 1:
         return _split_oversized(stripped, max_len, depth + 1, leading_sep)
 

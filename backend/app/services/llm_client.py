@@ -11,7 +11,7 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
-from app.core.config import MODEL_CATALOG, Settings
+from app.core.config import MODEL_CATALOG, Settings, model_supports_multimodal
 from app.services.llm_errors import (
     LLMError,
     LLMUnavailableError,
@@ -32,6 +32,7 @@ class ChatAttachment:
     data: bytes | None = None
     extracted_text: str | None = None
     indexed_in_rag: bool = False
+    is_visual_page: bool = False
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,13 @@ def _append_attachment_parts(
     att: ChatAttachment,
     supports_multimodal: bool,
 ) -> None:
+    if att.is_visual_page:
+        if supports_multimodal and att.data:
+            parts.append(
+                types.Part.from_text(text=f"[Page visuelle extraite du PDF : {att.filename}]")
+            )
+            parts.append(types.Part.from_bytes(data=att.data, mime_type=att.mime_type))
+        return
     if att.indexed_in_rag:
         parts.append(
             types.Part.from_text(text=f"[Document indexé pour recherche RAG: {att.filename}]")
@@ -116,7 +124,7 @@ def _build_model_contents(
     system_prompt: str,
 ) -> tuple[list[types.Content], str | None]:
     spec = MODEL_CATALOG.get(model_id)
-    supports_multimodal = spec.supports_multimodal if spec else True
+    supports_multimodal = model_supports_multimodal(model_id)
     supports_system_instruction = spec.supports_system_instruction if spec else True
 
     contents: list[types.Content] = []

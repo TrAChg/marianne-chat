@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Attachment, DocumentChunk
 from app.services.query_intent import is_global_overview_query
 from app.services.rag_context import (
+    DETAIL_CONTEXT_BUDGET_CHARS,
     MAX_RAG_CONTEXT_CHARS,
     RetrievedSource,
     build_fts5_queries,
@@ -329,7 +330,7 @@ async def retrieve_global_overview(
     *,
     client_id: str,
     conversation_id: str | None,
-    top_k: int = 8,
+    top_k: int = 10,
 ) -> tuple[list[RetrievedSource], str]:
     scoped = await _load_scoped_attachment_outlines(db, client_id, conversation_id)
     if not scoped or top_k <= 0:
@@ -386,7 +387,7 @@ async def retrieve_hybrid(
     client_id: str,
     conversation_id: str,
     query: str,
-    top_k: int = 8,
+    top_k: int = 10,
     expand_neighbors: bool = False,
 ) -> list[RetrievedSource]:
     if not query.strip() or top_k <= 0:
@@ -452,5 +453,11 @@ async def retrieve_hybrid(
 
     ranked = _fuse_ranks(candidates_by_id, dense_ranks, bm25_ranks, top_k, fuzzy_ranks=fuzzy_ranks)
     if expand_neighbors:
-        return await expand_neighbor_chunks(db, client_id, ranked, query=query)
+        return await expand_neighbor_chunks(
+            db,
+            client_id,
+            ranked,
+            query=query,
+            max_context_chars=DETAIL_CONTEXT_BUDGET_CHARS,
+        )
     return ranked

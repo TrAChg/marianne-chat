@@ -21,6 +21,8 @@ from app.services.graph_traversal import EdgeRef, EntityRef, find_graph_paths
 from app.services.llm_client import _format_user_friendly_llm_error
 from app.services.rag_chunker import DEFAULT_MAX_CHUNKS
 from app.services.rag_context import (
+    DETAIL_CONTEXT_BUDGET_CHARS,
+    GRAPH_SUPPLEMENT_BUDGET_CHARS,
     MAX_RAG_CONTEXT_CHARS,
     RetrievedSource,
     format_graph_paths,
@@ -54,10 +56,12 @@ def test_expanded_document_capacity_and_rag_defaults() -> None:
     assert MAX_EXTRACTED_TEXT_CHARS == 5_000_000
     assert DEFAULT_MAX_CHUNKS == 4000
     assert defaults.RAG_MAX_CHUNKS_PER_DOC == 4000
-    assert defaults.RAG_TOP_K == 8
-    assert DEFAULT_MAX_BRIDGE_CHUNKS == 5
+    assert defaults.RAG_TOP_K == 10
+    assert DEFAULT_MAX_BRIDGE_CHUNKS == 3
     assert DEFAULT_MAX_GRAPH_PATHS == 16
-    assert MAX_RAG_CONTEXT_CHARS == 22_000
+    assert DETAIL_CONTEXT_BUDGET_CHARS == 24_000
+    assert GRAPH_SUPPLEMENT_BUDGET_CHARS == 8_000
+    assert MAX_RAG_CONTEXT_CHARS == 32_000
 
 
 @pytest.mark.asyncio

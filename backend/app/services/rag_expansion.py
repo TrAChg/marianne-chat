@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Attachment, DocumentChunk
 from app.services.rag_context import (
-    MAX_RAG_CONTEXT_CHARS,
+    DETAIL_CONTEXT_BUDGET_CHARS,
     RetrievedSource,
     enforce_context_budget,
     make_excerpt,
@@ -89,7 +89,7 @@ async def expand_neighbor_chunks(
     query: str = "",
     window: int | None = None,
     max_anchors: int = 3,
-    max_context_chars: int = MAX_RAG_CONTEXT_CHARS,
+    max_context_chars: int = DETAIL_CONTEXT_BUDGET_CHARS,
 ) -> list[RetrievedSource]:
     if not sources:
         return []

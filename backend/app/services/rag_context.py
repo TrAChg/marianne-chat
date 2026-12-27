@@ -11,7 +11,9 @@ logger = logging.getLogger(__name__)
 
 MAX_EXCERPT_CHARS = 320
 MAX_FTS_QUERY_TOKENS = 16
-MAX_RAG_CONTEXT_CHARS = 22_000
+DETAIL_CONTEXT_BUDGET_CHARS = 24_000
+GRAPH_SUPPLEMENT_BUDGET_CHARS = 8_000
+MAX_RAG_CONTEXT_CHARS = 32_000
 MAX_OUTLINE_CONTEXT_CHARS = 5_000
 MIN_SOURCE_CONTEXT_CHARS = 2_000
 _WORD_TOKEN_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
@@ -251,20 +253,44 @@ def format_document_outline(
     return f"<document_outline>\n{body}\n</document_outline>"
 
 
+_GRAPH_PATHS_PREFIX = "<knowledge_graph_paths>\n"
+_GRAPH_PATHS_SUFFIX = "\n</knowledge_graph_paths>"
+_GRAPH_PATHS_WRAPPER_LEN = len(_GRAPH_PATHS_PREFIX) + len(_GRAPH_PATHS_SUFFIX)
+
+
+def _format_graph_path_line(path: GraphPath) -> str:
+    page = f", p. {path.evidence_page}" if path.evidence_page is not None else ""
+    return (
+        f"({_sanitize_graph_text(path.source_entity)}) "
+        f"--[{_sanitize_graph_text(path.relation)}]--> "
+        f"({_sanitize_graph_text(path.target_entity)}) "
+        f"[{_sanitize_graph_text(path.filename)}{page}]"
+    )
+
+
+def enforce_graph_paths_budget(
+    graph_paths: list[GraphPath],
+    max_chars: int = GRAPH_SUPPLEMENT_BUDGET_CHARS,
+) -> list[GraphPath]:
+    if not graph_paths or max_chars <= _GRAPH_PATHS_WRAPPER_LEN:
+        return []
+    kept: list[GraphPath] = []
+    used_chars = _GRAPH_PATHS_WRAPPER_LEN
+    for path in graph_paths:
+        line_len = len(_format_graph_path_line(path))
+        cost = line_len if not kept else line_len + 1
+        if used_chars + cost > max_chars:
+            continue
+        kept.append(path)
+        used_chars += cost
+    return kept
+
+
 def format_graph_paths(graph_paths: list[GraphPath]) -> str:
     if not graph_paths:
         return ""
-    lines: list[str] = []
-    for path in graph_paths:
-        page = f", p. {path.evidence_page}" if path.evidence_page is not None else ""
-        lines.append(
-            f"({_sanitize_graph_text(path.source_entity)}) "
-            f"--[{_sanitize_graph_text(path.relation)}]--> "
-            f"({_sanitize_graph_text(path.target_entity)}) "
-            f"[{_sanitize_graph_text(path.filename)}{page}]"
-        )
-    body = "\n".join(lines)
-    return f"<knowledge_graph_paths>\n{body}\n</knowledge_graph_paths>"
+    body = "\n".join(_format_graph_path_line(path) for path in graph_paths)
+    return f"{_GRAPH_PATHS_PREFIX}{body}{_GRAPH_PATHS_SUFFIX}"
 
 
 def sort_sources_reading_order(sources: list[RetrievedSource]) -> list[RetrievedSource]:
@@ -287,6 +313,8 @@ def sort_sources_reading_order(sources: list[RetrievedSource]) -> list[Retrieved
 def enforce_context_budget(
     sources: list[RetrievedSource],
     max_context_chars: int = MAX_RAG_CONTEXT_CHARS,
+    *,
+    strict: bool = False,
 ) -> list[RetrievedSource]:
     if not sources or max_context_chars <= 0:
         return []
@@ -294,7 +322,7 @@ def enforce_context_budget(
     used_chars = 0
     for source in sources:
         body_len = len(source.content or source.excerpt)
-        if kept and used_chars + body_len > max_context_chars:
+        if (strict or kept) and used_chars + body_len > max_context_chars:
             continue
         kept.append(source)
         used_chars += body_len

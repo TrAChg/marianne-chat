@@ -93,6 +93,11 @@ FLAGSHIP_MODEL_IDS: tuple[str, ...] = (
 )
 
 
+def model_supports_multimodal(model_id: str) -> bool:
+    spec = MODEL_CATALOG.get(model_id)
+    return spec.supports_multimodal if spec else True
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -113,7 +118,7 @@ class Settings(BaseSettings):
     LLM_REQUEST_TIMEOUT_SECONDS: float = 90.0
     EMBEDDING_MODEL: str = "gemini-embedding-001"
     EMBEDDING_DIM: int = 768
-    RAG_TOP_K: int = 8
+    RAG_TOP_K: int = 10
     RAG_MAX_CHUNKS_PER_DOC: int = 4000
     DEFAULT_MODEL_CHAIN: list[str] = Field(default_factory=lambda: list(DEFAULT_FALLBACK_CHAIN))
     FLAGSHIP_MODELS: list[str] = Field(default_factory=lambda: list(FLAGSHIP_MODEL_IDS))
