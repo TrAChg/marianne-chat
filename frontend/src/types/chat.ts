@@ -73,6 +73,13 @@ export interface GraphPathItem {
   evidence_excerpt: string;
 }
 
+export interface VisualPageItem {
+  attachment_id: string;
+  filename: string;
+  page_number: number;
+  reason?: string;
+}
+
 export interface AttachmentTextPayload {
   id: string;
   filename: string;
@@ -99,6 +106,7 @@ export interface ChatMessage {
   attachments: AttachmentItem[];
   sources?: RetrievedSource[];
   graph_paths?: GraphPathItem[];
+  visual_pages?: VisualPageItem[];
   isStreaming?: boolean;
 }
 
@@ -133,6 +141,7 @@ export interface StreamMetaPayload {
 export interface StreamSourcesPayload {
   sources: RetrievedSource[];
   graph_paths?: GraphPathItem[];
+  visual_pages?: VisualPageItem[];
 }
 
 export interface StreamTokenPayload {

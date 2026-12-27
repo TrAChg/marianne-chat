@@ -166,10 +166,12 @@ export function MessageItem({
       </div>
 
       {((message.sources && message.sources.length > 0) ||
-        (message.graph_paths && message.graph_paths.length > 0)) && (
+        (message.graph_paths && message.graph_paths.length > 0) ||
+        (message.visual_pages && message.visual_pages.length > 0)) && (
         <SourceCitations
           sources={message.sources ?? []}
           graphPaths={message.graph_paths}
+          visualPages={message.visual_pages}
           onOpenSource={onOpenSource}
         />
       )}

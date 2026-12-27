@@ -11,15 +11,19 @@ import type { KnowledgeDocument, RetrievalMode } from "../types/chat";
 import { formatApiError } from "./streamHelpers";
 
 function readInitialRetrievalMode(): RetrievalMode {
-  if (typeof window === "undefined") return "rag";
+  if (typeof window === "undefined") return "graphrag";
   try {
     const storedMode = window.localStorage.getItem(RETRIEVAL_MODE_STORAGE_KEY);
-    if (storedMode === "off" || storedMode === "rag" || storedMode === "graphrag") {
+    if (storedMode === "off" || storedMode === "graphrag") {
       return storedMode;
     }
-    return window.localStorage.getItem(RAG_STORAGE_KEY) === "false" ? "off" : "rag";
+    if (storedMode === "rag") {
+      window.localStorage.setItem(RETRIEVAL_MODE_STORAGE_KEY, "graphrag");
+      return "graphrag";
+    }
+    return window.localStorage.getItem(RAG_STORAGE_KEY) === "false" ? "off" : "graphrag";
   } catch {
-    return "rag";
+    return "graphrag";
   }
 }
 
@@ -81,7 +85,7 @@ export function useKnowledgeBase({
 
   const setUseRag = useCallback(
     (next: boolean) => {
-      setRetrievalMode(next ? "rag" : "off");
+      setRetrievalMode(next ? "graphrag" : "off");
     },
     [setRetrievalMode]
   );

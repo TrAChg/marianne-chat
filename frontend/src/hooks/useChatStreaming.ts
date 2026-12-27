@@ -43,7 +43,7 @@ function resolvePayloadRetrievalMode(
   useRag?: boolean
 ): RetrievalMode {
   if (retrievalMode !== undefined) return retrievalMode;
-  return useRag === false ? "off" : "rag";
+  return useRag === false ? "off" : "graphrag";
 }
 
 function acquireStreamSlot(params: UseChatStreamingParams) {
