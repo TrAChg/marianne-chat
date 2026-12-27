@@ -87,7 +87,9 @@ def _extract_python_file(
                 if _is_internal_module(alias.name):
                     imports.add(alias.name)
         elif isinstance(node, ast.ImportFrom):
-            imports.update(_resolve_python_import(module_name, is_init, node, known_modules))
+            imports.update(
+                _resolve_python_import(module_name, is_init, node, known_modules),
+            )
 
     imports.discard(module_name)
     return symbols, sorted(imports)
@@ -151,7 +153,12 @@ def generate_repo_map() -> str:
     known_modules = {module_name for _, module_name, _ in py_files}
     py_entries: list[tuple[str, list[str], list[str]]] = []
     for path, module_name, is_init in py_files:
-        symbols, imports = _extract_python_file(path, module_name, is_init, known_modules)
+        symbols, imports = _extract_python_file(
+            path,
+            module_name,
+            is_init,
+            known_modules,
+        )
         if is_init and not symbols and not imports:
             continue
         py_entries.append((path.relative_to(ROOT).as_posix(), symbols, imports))
@@ -199,7 +206,9 @@ def main() -> int:
         current = REPO_MAP_PATH.read_text(encoding="utf-8")
         if current != rendered:
             rel_map = REPO_MAP_PATH.relative_to(ROOT)
-            sys.stderr.write(f"{rel_map} is stale. Run `python3 scripts/gen_repo_map.py`.\n")
+            sys.stderr.write(
+                f"{rel_map} is stale. Run `python3 scripts/gen_repo_map.py`.\n",
+            )
             return 1
         return 0
 

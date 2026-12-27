@@ -20,12 +20,12 @@ Marianne Chat follows a strict editorial monochrome discipline inspired by the F
 
 ## Architecture Overview
 
-See [docs/architecture.md](docs/architecture.md) for the full system architecture diagram, Hybrid RAG & GraphRAG pipeline, security model (zero-auth session isolation, trusted-proxy IP rate limiting, security headers), and free-tier deployment checklist.
+See [docs/architecture.md](docs/architecture.md) for the full system architecture diagram, Unified Multimodal RAG + Graph pipeline, security model (zero-auth session isolation, trusted-proxy IP rate limiting, security headers), and free-tier deployment checklist.
 
 ```
 marianne-chat/
 ├── .aislop/config.yml           # Code quality gate threshold (aislop >= 95)
-├── .github/workflows/ci.yml     # GitHub Actions CI (backend uv/ruff/mypy/pytest, frontend checks/build, aislop gate)
+├── .github/workflows/ci.yml     # GitHub Actions CI (repo-map check, backend uv/ruff/import-linter/mypy/pytest, frontend checks/build, aislop gate)
 ├── backend/                     # Python 3.12+, uv, FastAPI, SQLAlchemy 2.0 async + aiosqlite
 │   ├── app/
 │   │   ├── api/routes/          # REST + SSE endpoints (meta, conversations, files, knowledge, chat)
@@ -34,7 +34,7 @@ marianne-chat/
 │   │   ├── schemas/             # Pydantic request/response contracts
 │   │   ├── services/            # Google GenAI streaming fallback client, SSE chat stream orchestration, file validator/extractor, Unified Multimodal RAG + Graph & Visual PDF Grounding services
 │   │   └── main.py              # FastAPI application factory, security headers middleware & lifespan
-│   ├── .importlinter            # Layer boundary contract (api -> services -> db/schemas/core)
+│   ├── .importlinter            # Layer boundary contract (api -> services -> db -> schemas -> core)
 │   ├── scripts/                 # Reproducible benchmarks (benchmark_rag_vs_llm.py, benchmark_rag_vs_graphrag.py)
 │   ├── tests/                   # Offline pytest + httpx suite (including architectural invariant checks)
 │   ├── Dockerfile               # Deterministic uv-backed non-root container with healthcheck
