@@ -1,0 +1,13 @@
+[importlinter]
+root_package = app
+
+[importlinter:contract:layers]
+name = Marianne Chat backend layered architecture
+type = layers
+layers =
+    app.api
+    app.services
+    app.db
+    app.schemas
+    app.core
+exhaustive = false
