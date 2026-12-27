@@ -35,7 +35,7 @@ from app.services.chat_stream import (
 from app.services.file_processor import FileProcessor
 from app.services.graph_store import GraphPath, retrieve_graph_rag
 from app.services.llm_client import LLMService
-from app.services.query_intent import is_global_overview_query
+from app.services.query_intent import is_chitchat_or_meta_query, is_global_overview_query
 from app.services.rag_embeddings import EmbeddingService
 from app.services.rag_store import (
     RetrievedSource,
@@ -179,12 +179,25 @@ def _resolve_retrieval_mode(
     return "rag" if use_rag else "off"
 
 
+def _omitted_attachment_ids(
+    messages: list[Message],
+    sources: list[RetrievedSource],
+    *,
+    retrieval_mode: RetrievalMode,
+    query: str,
+) -> set[str]:
+    omitted = {source.attachment_id for source in sources}
+    if retrieval_mode != "off" and is_chitchat_or_meta_query(query):
+        omitted.update(att.id for msg in messages for att in msg.attachments if att.chunk_count > 0)
+    return omitted
+
+
 async def _prepare_rag_context(
     db: AsyncSession,
     embedding_service: EmbeddingService,
     req: _RagPromptRequest,
 ) -> tuple[str, list[RetrievedSource], list[GraphPath]]:
-    if req.retrieval_mode == "off":
+    if req.retrieval_mode == "off" or is_chitchat_or_meta_query(req.query):
         return req.base_system_prompt, [], []
     if req.retrieval_mode == "graphrag":
         sources, graph_paths = await retrieve_graph_rag(
@@ -280,6 +293,7 @@ async def stream_message(
     base_system_prompt = resolve_system_prompt(
         refreshed_conv.persona_id, refreshed_conv.system_prompt
     )
+    retrieval_mode = _resolve_retrieval_mode(payload.retrieval_mode, payload.use_rag)
     effective_system_prompt, sources, graph_paths = await _prepare_rag_context(
         db,
         embedding_service,
@@ -288,14 +302,19 @@ async def stream_message(
             conversation_id=conversation_id,
             query=content,
             base_system_prompt=base_system_prompt,
-            retrieval_mode=_resolve_retrieval_mode(payload.retrieval_mode, payload.use_rag),
+            retrieval_mode=retrieval_mode,
             top_k=settings.RAG_TOP_K,
         ),
     )
     chat_history = await build_chat_messages(
         refreshed_conv.messages,
         file_processor,
-        omitted_attachment_ids={source.attachment_id for source in sources},
+        omitted_attachment_ids=_omitted_attachment_ids(
+            refreshed_conv.messages,
+            sources,
+            retrieval_mode=retrieval_mode,
+            query=content,
+        ),
     )
     chat_history, visual_pages = await prepare_visual_grounding(
         db,
@@ -408,7 +427,12 @@ async def regenerate_message(
     chat_history = await build_chat_messages(
         refreshed_conv.messages,
         file_processor,
-        omitted_attachment_ids={source.attachment_id for source in sources},
+        omitted_attachment_ids=_omitted_attachment_ids(
+            refreshed_conv.messages,
+            sources,
+            retrieval_mode=retrieval_mode,
+            query=preceding_user.content,
+        ),
     )
     chat_history, visual_pages = await prepare_visual_grounding(
         db,

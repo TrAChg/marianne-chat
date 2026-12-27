@@ -58,6 +58,145 @@ _BOOK_SCOPE_MARKERS: tuple[str, ...] = (
     "ouvrage",
 )
 
+_SCOPED_STRUCTURAL_TERMS: tuple[str, ...] = (
+    "architecture",
+    "structure",
+    "organization",
+    "organisation",
+    "global",
+    "gobal",
+)
+
+_CHITCHAT_TOKENS: frozenset[str] = frozenset(
+    {
+        "ok",
+        "okay",
+        "okie",
+        "yes",
+        "no",
+        "yep",
+        "nope",
+        "sure",
+        "alright",
+        "oui",
+        "non",
+        "d",
+        "accord",
+        "vang",
+        "da",
+        "hi",
+        "hello",
+        "hey",
+        "bonjour",
+        "salut",
+        "bonsoir",
+        "coucou",
+        "xin",
+        "chao",
+        "thanks",
+        "thank",
+        "you",
+        "merci",
+        "beaucoup",
+        "cam",
+        "on",
+        "got",
+        "it",
+        "understood",
+        "compris",
+        "hieu",
+        "roi",
+        "ro",
+        "ca",
+        "va",
+        "de",
+        "rien",
+        "khong",
+        "co",
+        "gi",
+        "au",
+        "revoir",
+        "bye",
+        "goodbye",
+        "please",
+        "pls",
+        "stp",
+        "svp",
+        "ban",
+        "oi",
+        "nha",
+        "nhe",
+        "nhieu",
+        "a",
+    }
+)
+
+_UI_EXPORT_VERBS: frozenset[str] = frozenset(
+    {
+        "export",
+        "exporter",
+        "xuat",
+        "download",
+        "telecharger",
+        "print",
+        "imprimer",
+        "save",
+        "sauvegarder",
+    }
+)
+
+_UI_EXPORT_TARGETS: frozenset[str] = frozenset(
+    {
+        "pdf",
+        "markdown",
+        "md",
+        "chat",
+        "conversation",
+    }
+)
+
+_UI_META_FILLERS: frozenset[str] = frozenset(
+    {
+        "can",
+        "could",
+        "you",
+        "do",
+        "does",
+        "i",
+        "we",
+        "how",
+        "to",
+        "as",
+        "in",
+        "en",
+        "the",
+        "this",
+        "a",
+        "an",
+        "file",
+        "fichier",
+        "ban",
+        "co",
+        "khong",
+        "duoc",
+        "peux",
+        "tu",
+        "pouvez",
+        "vous",
+        "comment",
+        "please",
+        "pls",
+        "stp",
+        "svp",
+        "un",
+        "une",
+        "le",
+        "la",
+        "ce",
+        "cette",
+    }
+)
+
 _BARE_QUERY_FILLERS: frozenset[str] = frozenset(
     {
         "a",
@@ -147,11 +286,35 @@ def is_global_overview_query(query: str) -> bool:
     if any(f" {phrase} " in padded for phrase in _STRONG_GLOBAL_PHRASES):
         return True
 
+    has_book_scope = any(f" {marker} " in padded for marker in _BOOK_SCOPE_MARKERS)
+    if has_book_scope and any(f" {term} " in padded for term in _SCOPED_STRUCTURAL_TERMS):
+        return True
+
     matched_verbs = [verb for verb in _GLOBAL_VERBS if f" {verb} " in padded]
     if not matched_verbs:
         return False
 
-    if any(f" {marker} " in padded for marker in _BOOK_SCOPE_MARKERS):
+    if has_book_scope:
         return True
 
     return _is_bare_global_verb_query(normalized, matched_verbs)
+
+
+def is_chitchat_or_meta_query(query: str) -> bool:
+    normalized = _normalize_intent_text(query)
+    if not normalized:
+        return False
+
+    tokens = normalized.split()
+    if len(tokens) <= 6 and all(tok in _CHITCHAT_TOKENS for tok in tokens):
+        return True
+
+    if len(tokens) <= 12:
+        token_set = set(tokens)
+        has_verb = bool(token_set & _UI_EXPORT_VERBS)
+        has_target = bool(token_set & _UI_EXPORT_TARGETS)
+        allowed = _UI_EXPORT_VERBS | _UI_EXPORT_TARGETS | _UI_META_FILLERS
+        if has_verb and has_target and all(tok in allowed for tok in tokens):
+            return True
+
+    return False
